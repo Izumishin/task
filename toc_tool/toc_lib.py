@@ -557,7 +557,7 @@ def zoukan_block_bounds(ws, label):
     return sep + 1, end
 
 
-def write_zoukan(ws, label, rows, header_b):
+def write_zoukan(ws, label, rows, header_b, number_coauthors=True):
     """増刊号ブロックを rows で置換する。
 
     rows: [dict] title / author / page / reading / uncertain
@@ -588,5 +588,18 @@ def write_zoukan(ws, label, rows, header_b):
         if row.get("uncertain"):
             ws.cell(row=r, column=9).fill = YELLOW
             yellow.append(r)
+    if number_coauthors:
+        # A列＝共著順：同じ演題（C列が同じ連続行）に複数著者がいれば 1,2,3…（単著は空欄）
+        r = start
+        while r < start + new:
+            title = ws.cell(row=r, column=3).value
+            q = r
+            while (q + 1 < start + new and ws.cell(row=q + 1, column=3).value == title
+                   and ws.cell(row=q + 1, column=4).value):
+                q += 1
+            if q > r and ws.cell(row=r, column=4).value:
+                for i, rr in enumerate(range(r, q + 1), 1):
+                    ws.cell(row=rr, column=1).value = i
+            r = q + 1
     _renumber_split_formulas(ws)
     return start, start + new - 1, yellow
