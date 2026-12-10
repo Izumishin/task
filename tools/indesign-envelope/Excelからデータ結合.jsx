@@ -951,6 +951,16 @@
             diag.text += found.length;
             if (found.length === 1 && trimJ(normalizeBrackets(txt)) === "<<" + found[0] + ">>") alone["k" + normHeader(found[0])] = true;
         }
+        // 表のセルの中の文字は、ストーリーの文字には含まれないので、ドキュメント全体を検索して拾う
+        var allHits = findGrepIn(doc);
+        resetFind();
+        for (i = 0; i < allHits.length; i++) {
+            var hn = "";
+            try { hn = scanPlaceholders(str(allHits[i].contents))[0] || ""; } catch (e) {}
+            if (hn === "") continue;
+            if (!keyIdx.hasOwnProperty("k" + normHeader(hn))) diag.text++;
+            add(hn, false);
+        }
         // データ結合のプレースホルダーとして登録されているもの（表の中・画像・QR コードも含む）
         var colls = [];
         try { colls.push(doc.dataMergeTextPlaceholders); } catch (e) {}
@@ -1366,17 +1376,18 @@
                     if (h >= 0) { hits = findGrepIn(story); if (hits.length <= h) break; }
                     continue;
                 }
-                var ps = -1;
+                var ps = -1, host = story;
+                try { host = t.parent || story; } catch (e) {}       // 表のセルの中なら Cell
                 try { ps = t.paragraphs[0].characters.firstItem().index; } catch (e) {}
                 t.remove();
                 // 空になった行は消す（データ結合の「空のフィールドを含む空行を削除」と同じ）。
                 // 同じ行の前にまだ <<〜>> が残っていれば空にならないので、その時点では消さない
                 if (ps >= 0) try {
-                    var pc = str(story.characters[ps].paragraphs[0].contents);
-                    if (pc === "\r") story.characters[ps].paragraphs[0].remove();
-                    else if (pc === "" && ps > 0) story.characters[ps - 1].remove();   // 最後の行が空：前の改行を消す
+                    var pc = str(host.characters[ps].paragraphs[0].contents);
+                    if (pc === "\r") host.characters[ps].paragraphs[0].remove();
+                    else if (pc === "" && ps > 0) host.characters[ps - 1].remove();   // 最後の行が空：前の改行を消す
                 } catch (e) {
-                    if (ps > 0 && ps >= story.characters.length) { try { story.characters[ps - 1].remove(); } catch (e2) {} }
+                    if (ps > 0 && ps >= host.characters.length) { try { host.characters[ps - 1].remove(); } catch (e2) {} }
                 }
                 if (h >= 0) { hits = findGrepIn(story); if (hits.length <= h) break; }
             }
@@ -1397,6 +1408,11 @@
                 if (seen["s" + st.id]) continue;
                 seen["s" + st.id] = true;
                 out.push(str(st.contents));
+                var tb = st.tables.everyItem().getElements();
+                for (var j = 0; j < tb.length; j++) {
+                    var cc = tb[j].cells.everyItem().contents;
+                    out.push((cc instanceof Array) ? cc.join("\n") : str(cc));
+                }
             } catch (e) {}
         }
         return out.join("\n");
