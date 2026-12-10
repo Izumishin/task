@@ -643,7 +643,7 @@
                 if (new File(dir.fsName + "/xl/workbook.xml").exists) {
                     var root = dir.fsName + "/";
                     return {
-                        native: true,
+                        fromApp: true,
                         exists: function (name) { return new File(root + name).exists; },
                         read: function (name) {
                             var f = new File(root + name);
@@ -669,7 +669,7 @@
         }
         var entries = zipEntries(bin);
         return {
-            native: false,
+            fromApp: false,
             exists: function (name) { return !!entries[name.toLowerCase()]; },
             read: function (name) { return zipReadText(bin, entries, name); },
             close: function () {}
