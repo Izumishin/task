@@ -1346,33 +1346,108 @@
                 if (seen["s" + story.id]) continue;
                 seen["s" + story.id] = true;
             } catch (e) { continue; }
-            var hits = findGrepIn(story);
-            // 後ろから置き換えれば、前の位置はずれない
-            for (var h = hits.length - 1; h >= 0; h--) {
+            // 後ろから1つずつ置き換える。InDesign では、文字を書き換えると、先に検索しておいた
+            // 隣の <<〜>> の範囲が伸び縮みすることがある（隣の値の先頭が消える原因になった）。
+            // そのため、1か所置き換えるたびに検索し直し、古い検索結果は使わない
+            var hits = findGrepIn(story), h = hits.length - 1;
+            while (h >= 0) {
                 var t = hits[h], nm = scanPlaceholders(str(t.contents))[0] || "";
                 var idx = keyIdx["k" + normHeader(nm)];
                 if (idx === undefined) {
                     if (!unknownSeen["k" + nm]) { unknownSeen["k" + nm] = true; res.unknown.push(nm); }
+                    h--;                 // 書き換えていないので、検索結果はそのまま使える
                     continue;
                 }
                 var v = rec.values[idx];
                 res.replaced++;
-                if (v !== "") { t.contents = v; continue; }
+                h--;
+                if (v !== "") {
+                    t.contents = v;
+                    if (h >= 0) { hits = findGrepIn(story); if (hits.length <= h) break; }
+                    continue;
+                }
                 var ps = -1;
                 try { ps = t.paragraphs[0].characters.firstItem().index; } catch (e) {}
                 t.remove();
                 // 空になった行は消す（データ結合の「空のフィールドを含む空行を削除」と同じ）。
                 // 同じ行の前にまだ <<〜>> が残っていれば空にならないので、その時点では消さない
-                if (ps < 0) continue;
-                try {
+                if (ps >= 0) try {
                     var pc = str(story.characters[ps].paragraphs[0].contents);
                     if (pc === "\r") story.characters[ps].paragraphs[0].remove();
                     else if (pc === "" && ps > 0) story.characters[ps - 1].remove();   // 最後の行が空：前の改行を消す
                 } catch (e) {
                     if (ps > 0 && ps >= story.characters.length) { try { story.characters[ps - 1].remove(); } catch (e2) {} }
                 }
+                if (h >= 0) { hits = findGrepIn(story); if (hits.length <= h) break; }
             }
         }
+    }
+
+    // ============================================================
+    // 差し込み結果の照合：各ページの文字に、その人の Excel の値がそのまま入っているかを確かめる
+    //   ・レイアウトに使っていない項目は、ほとんどのページで見つからないので自動的に対象外にする
+    //   ・<<〜>> が残っていないかも調べる
+    // ============================================================
+    function pageTextOf(page) {
+        var items = page.allPageItems, seen = {}, out = [], i, st;
+        for (i = 0; i < items.length; i++) {
+            try {
+                if (items[i].constructor.name !== "TextFrame") continue;
+                st = items[i].parentStory;
+                if (seen["s" + st.id]) continue;
+                seen["s" + st.id] = true;
+                out.push(str(st.contents));
+            } catch (e) {}
+        }
+        return out.join("\n");
+    }
+
+    function normCheck(s) {
+        return str(s).replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"');
+    }
+
+    function verifyMerged(mdoc, recs, fields, tplPages, prog) {
+        var res = { checked: 0, problems: [], fields: [], pagesOk: true };
+        var pages = mdoc.pages.everyItem().getElements(), texts = [], r, k, p, t;
+        if (pages.length !== recs.length * tplPages) {
+            res.pagesOk = false;
+            res.problems.push("ページ数（" + pages.length + "）が 件数×テンプレートのページ数（" + (recs.length * tplPages) + "）と合いません");
+        }
+        prog.setMax(recs.length);
+        for (r = 0; r < recs.length; r++) {
+            if (r % 20 === 0) prog.set(r, "Excel の値と照合しています " + (r + 1) + " / " + recs.length + " 件");
+            t = [];
+            for (p = r * tplPages; p < (r + 1) * tplPages && p < pages.length; p++) t.push(pageTextOf(pages[p]));
+            texts.push(normCheck(t.join("\n")));
+        }
+        // レイアウトで使っている項目（値が入っている件の半分以上で見つかるもの）
+        var use = [];
+        for (k = 0; k < fields.length; k++) {
+            var n = 0, f = 0;
+            for (r = 0; r < recs.length; r++) {
+                var v = normCheck(recs[r].values[k]);
+                if (v === "") continue;
+                n++;
+                if (texts[r].indexOf(v) >= 0) f++;
+            }
+            use.push(n > 0 && f * 2 >= n);
+            if (use[k]) res.fields.push(fields[k]);
+        }
+        for (r = 0; r < recs.length; r++) {
+            var pg = pages[r * tplPages] ? pages[r * tplPages].name : "?";
+            var head = (r + 1) + " 件目（Excel " + recs[r].rowNo + " 行目・p." + pg + "）: ";
+            for (k = 0; k < fields.length; k++) {
+                if (!use[k]) continue;
+                var v2 = normCheck(recs[r].values[k]);
+                if (v2 !== "" && texts[r].indexOf(v2) < 0) res.problems.push(head + "<<" + fields[k] + ">>「" + recs[r].values[k] + "」がページにありません");
+            }
+            if (/(<<|\uFF1C\uFF1C|\u226A|\u00AB)/.test(texts[r]) && /(>>|\uFF1E\uFF1E|\u226B|\u00BB)/.test(texts[r])) {
+                res.problems.push(head + "<<〜>> が残っています");
+            }
+            res.checked++;
+        }
+        prog.set(recs.length, "");
+        return res;
     }
 
     // InDesign のデータ結合の結果（全ページ）に対して、手入力の <<〜>> を置き換える
@@ -2214,6 +2289,15 @@
             fitErr = inner || e;
             note("あふれの調整でエラー: " + fitErr.message);
         }
+
+        // 4) 照合：各ページに Excel の値がそのまま入っているか
+        var ver = null, verErr = null;
+        try {
+            note("Excel の値と照合");
+            ver = verifyMerged(mdoc, recs, tmpl.names, tplPages, prog);
+        } catch (e) {
+            verErr = e;
+        }
         app.scriptPreferences.enableRedraw = redraw;
         prog.close();
 
@@ -2248,13 +2332,28 @@
             "（フィールド " + own.info.text + " 個を文字に変換" + (own.info.failed ? "・変換できず " + own.info.failed + " 個" : "") + (own.info.image ? "・画像/QR は未対応 " + own.info.image + " 個" : "") + "）");
         lines.push("", "[手入力の <<〜>> の置き換え] " + conv.replaced + " か所" + (conv.note ? "（" + conv.note + "）" : ""));
         for (k = 0; k < conv.unknown.length; k++) lines.push("置き換えられず: <<" + conv.unknown[k] + ">>（同じ名前のフィールドが一覧にありません）");
+        if (ver) {
+            lines.push("", "[Excel との照合] " + ver.checked + " 件を照合 / 照合した項目: " + ver.fields.join("・") + " / 食い違い " + ver.problems.length + " 件");
+            lines = lines.concat(ver.problems);
+        } else if (verErr) {
+            lines.push("", "[Excel との照合] できませんでした: " + verErr.message);
+        }
         lines.push("", "[要確認のデータ] " + built.warns.length + " 件");
         lines = lines.concat(built.warns);
         lines.push("", "[文字があふれた枠] 自動調整 " + fit.fitted + " 枠 / 入りきらない " + fit.over + " 枠");
         lines = lines.concat(fitLog);
         var logFile = writeTextFile(new File(mergeFile.parent.fsName + "/" + stem + "_データ結合ログ.txt"), lines);
 
-        var msg = "完了しました（" + sec + " 秒）\n\n" +
+        var msg = "完了しました（" + sec + " 秒）\n\n";
+        if (ver && ver.problems.length) {
+            msg += "■ Excel と食い違うページがあります：" + ver.problems.length + " 件（必ず確認してください）\n" +
+                   ver.problems.slice(0, 6).join("\n") + (ver.problems.length > 6 ? "\n…ほか " + (ver.problems.length - 6) + " 件（ログを参照）" : "") + "\n\n";
+        } else if (ver) {
+            msg += "■ Excel との照合：" + ver.checked + " 件すべて一致（" + ver.fields.join("・") + "）\n\n";
+        } else if (verErr) {
+            msg += "■ Excel との照合ができませんでした: " + verErr.message + "\n\n";
+        }
+        msg +=
                   "結合 : " + recs.length + " 件 → " + (own ? "スクリプトで差し込み「" : "新しいドキュメント「") + resultName + "」\n" +
                   "あふれを自動調整 : " + fit.fitted + " 枠\n";
         if (fit.over) {
