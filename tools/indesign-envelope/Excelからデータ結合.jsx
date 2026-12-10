@@ -821,8 +821,10 @@
             b = s.indexOf(">>", a + 2);
             if (b < 0) break;
             name = s.substring(a + 2, b);
-            if (name !== "" && name.length <= 64 && name.indexOf("<") < 0 && name.indexOf("\r") < 0 && name.indexOf("\n") < 0) out.push(name);
+            while (name.charAt(0) === "<") name = name.substr(1);           // <<<住所>>> のような打ち間違い
             p = b + 2;
+            while (s.charAt(p) === ">") p++;
+            if (name !== "" && name.length <= 64 && name.indexOf("<") < 0 && name.indexOf("\r") < 0 && name.indexOf("\n") < 0) out.push(name);
         }
         return out;
     }
@@ -872,6 +874,42 @@
             else out += n.charAt(i);
         }
         return "<<" + out + ">>";
+    }
+
+    // このテンプレートで使ったことのあるフィールド名（テンプレートのラベルに保存）
+    var HISTORY_KEY = "ExcelDataMerge_fields";
+    function fieldHistory(doc) {
+        var t = "";
+        try { t = str(doc.extractLabel(HISTORY_KEY)); } catch (e) {}
+        var out = [], a = t.split("\n");
+        for (var i = 0; i < a.length; i++) if (a[i] !== "" && indexOfArr(out, a[i]) < 0) out.push(a[i]);
+        return out;
+    }
+    function saveFieldHistory(doc, lists) {
+        var all = fieldHistory(doc), i, j;
+        for (i = 0; i < lists.length; i++) for (j = 0; j < lists[i].length; j++) {
+            if (lists[i][j] !== "" && indexOfArr(all, lists[i][j]) < 0) all.push(lists[i][j]);
+        }
+        try { doc.insertLabel(HISTORY_KEY, all.join("\n")); } catch (e) {}
+    }
+
+    // マスターページにある <<〜>> の文字（エラーの説明用）
+    function masterPlaceholderTexts(doc) {
+        var out = [];
+        try {
+            var ms = doc.masterSpreads.everyItem().getElements();
+            for (var i = 0; i < ms.length; i++) {
+                var items = ms[i].allPageItems;
+                for (var k = 0; k < items.length; k++) {
+                    try {
+                        if (items[k].constructor.name !== "TextFrame") continue;
+                        var f = scanPlaceholders(str(items[k].parentStory.contents));
+                        for (var m = 0; m < f.length; m++) out.push(ms[i].name + " に <<" + f[m] + ">>");
+                    } catch (e) {}
+                }
+            }
+        } catch (e) {}
+        return out;
     }
 
     // { names: 画面で対応づけるフィールド, used: テンプレートで実際に使われているフィールド,
@@ -1263,7 +1301,7 @@
     //   InDesign のデータ結合では置き換わらない。結合後のドキュメントで、ページごとに
     //   そのページのデータの値に置き換える（テンプレートは変更しない）。
     // ============================================================
-    var GREP_TYPED = "(?:<<|＜＜|≪|«)([^<>＜＞≪≫«»\\r\\n]+)(?:>>|＞＞|≫|»)";
+    var GREP_TYPED = "(?:<{2,}|＜{2,}|≪|«)([^<>＜＞≪≫«»\\r\\n]+)(?:>{2,}|＞{2,}|≫|»)";
 
     function findGrepIn(target) {
         var hits = [];
@@ -1556,7 +1594,7 @@
 
     function mainDialog(tmpl, sheets, dataFile, opt) {
         var fields = tmpl.names, i, k;
-        var st = { sheet: 0, hIdx: 0, header: [], recIdx: 0, count: 0, built: { recs: [], warns: [] }, busy: false };
+        var st = { sheet: 0, hIdx: 0, header: [], recIdx: 0, count: 0, built: { recs: [], warns: [] }, busy: false, removed: [] };
         var PREVIEW = 200;      // プレビューで整形して見せる件数（全件の整形は実行時に行う）
 
         // 既定のシート：フィールドといちばんよく合うもの
@@ -1621,6 +1659,7 @@
         function removeRow(gf, dd) {
             var j = indexOfArr(dds, dd);
             if (j < 0) return;
+            st.removed.push(fields[j]);
             fields.splice(j, 1);
             dds.splice(j, 1);
             choices.splice(j, 1);
@@ -1819,7 +1858,7 @@
         };
 
         if (w.show() !== 1) return null;
-        return { sheet: st.sheet, hIdx: st.hIdx, header: st.header, maps: currentMaps(), opt: curOpt() };
+        return { sheet: st.sheet, hIdx: st.hIdx, header: st.header, maps: currentMaps(), opt: curOpt(), removed: st.removed };
     }
 
     // ============================================================
@@ -1892,8 +1931,9 @@
         // 画面で外した項目でも、テンプレートのデータソースにあったものは空欄の列として残す
         // （見えない場所に古いフィールドが残っていても、結合でエラーにならないように）
         tmpl.extra = [];
-        for (var x = 0; x < (tmpl.src || []).length; x++) {
-            if (indexOfArr(tmpl.names, tmpl.src[x]) < 0 && indexOfArr(tmpl.extra, tmpl.src[x]) < 0) tmpl.extra.push(tmpl.src[x]);
+        var keep = (tmpl.src || []).concat(fieldHistory(doc));
+        for (var x = 0; x < keep.length; x++) {
+            if (indexOfArr(tmpl.names, keep[x]) < 0 && indexOfArr(tmpl.extra, keep[x]) < 0) tmpl.extra.push(keep[x]);
         }
 
         // データ結合用ファイルを Excel と同じフォルダに書き出す
@@ -1916,18 +1956,44 @@
         var where = { stage: "" }, mdoc = null, conv = { replaced: 0, unknown: [], note: "" };
         var typed = hasTypedPlaceholders(doc), tplPages = doc.pages.length;
         var oldUIL = app.scriptPreferences.userInteractionLevel;
+        var retried = [], mergeErr = null;
         try {
             app.scriptPreferences.userInteractionLevel = UserInteractionLevels.INTERACT_WITH_ALL;
-            mdoc = runMerge(doc, mergeFile, where, tmpl.used);
+            try {
+                mdoc = runMerge(doc, mergeFile, where, tmpl.used);
+            } catch (e0) {
+                if (where.stage !== "データ結合の実行") throw e0;
+                // 見えない場所に古い <<〜>> が残っていると結合が止まる。名前は読み取れないので、
+                // ありそうな名前（画面で外したもの・Excel の見出し・よく使う名前）を空欄の列として足して、1回だけやり直す
+                var cand = [].concat(res.removed || [], res.header || [],
+                    ["住所", "氏名", "名前", "郵便番号", "〒", "宛名", "敬称", "都道府県", "都道府県名", "住所1", "住所2", "住所3"]);
+                for (var c2 = 0; c2 < cand.length; c2++) {
+                    var cn = trimJ(str(cand[c2]));
+                    if (cn === "" || cn.length > 64 || /[\t\r\n"]/.test(cn)) continue;
+                    if (indexOfArr(tmpl.names, cn) >= 0 || indexOfArr(tmpl.extra, cn) >= 0) continue;
+                    tmpl.extra.push(cn);
+                    retried.push(cn);
+                }
+                if (!retried.length) throw e0;
+                where.stage = "空欄の列を足して再実行";
+                writeMergeFile(mergeFile, tmpl.names, recs, tmpl.extra);
+                mdoc = runMerge(doc, mergeFile, where, tmpl.used);
+            }
         } catch (e) {
-            app.scriptPreferences.userInteractionLevel = oldUIL;
+            mergeErr = e;
+        }
+        app.scriptPreferences.userInteractionLevel = oldUIL;
+        if (mergeErr) {
+            var e = mergeErr;
             var detail = "";
             if (where.stage === "データ結合の実行") {
                 var tn = [], sn = [], have = sourceFieldNames(doc), q, now = tmpl.used;
                 try { now = templateFields(doc).used; } catch (e2) {}
                 for (q = 0; q < now.length; q++) tn.push(showName(now[q]));
                 for (q = 0; q < have.length; q++) sn.push(showName(have[q]));
+                var mt = masterPlaceholderTexts(doc);
                 detail = "\n\nテンプレートのフィールド: " + (tn.length ? tn.join(" / ") : "（取得できません）") +
+                         (mt.length ? "\nマスターページ: " + mt.join(" / ") : "") +
                          "\nデータ側のフィールド: " + (sn.length ? sn.join(" / ") : "（取得できません）") +
                          "\n\n上の一覧で足りないものがない場合は、マスターページ・非表示のレイヤー・ペーストボードに、" +
                          "古い <<〜>> のフィールドが残っていないか確認してください。";
@@ -1935,7 +2001,8 @@
             alert("データ結合でエラーが発生しました。\n\n" + e.message + detail + errorWhere({ stage: where.stage, line: e.line }), SCRIPT_NAME);
             return;
         }
-        app.scriptPreferences.userInteractionLevel = oldUIL;
+        // 次回のために、このテンプレートで使ったフィールド名を覚えておく
+        saveFieldHistory(doc, [tmpl.names, tmpl.extra]);
         if (!mdoc) {
             alert("データ結合は実行しましたが、結合後のドキュメントが見つかりませんでした。", SCRIPT_NAME);
             return;
@@ -1973,6 +2040,7 @@
             "[フィールドの対応]"];
         for (var k = 0; k < tmpl.names.length; k++) lines.push(showName(tmpl.names[k]) + " ← " + mapLabel(res.maps[k], res.header));
         for (k = 0; k < tmpl.extra.length; k++) lines.push(showName(tmpl.extra[k]) + " ← （テンプレートで未使用のため空欄）");
+        if (retried.length) lines.push("", "[再実行] 見えない場所の古い <<〜>> のため、空欄の列を足して結合: " + retried.join(" / "));
         lines.push("", "[手入力の <<〜>> の置き換え] " + conv.replaced + " か所" + (conv.note ? "（" + conv.note + "）" : ""));
         for (k = 0; k < conv.unknown.length; k++) lines.push("置き換えられず: <<" + conv.unknown[k] + ">>（同じ名前のフィールドが一覧にありません）");
         lines.push("", "[要確認のデータ] " + built.warns.length + " 件");
@@ -1989,6 +2057,7 @@
                    fit.overPages.slice(0, 15).join(", ") + (fit.overPages.length > 15 ? " ほか" : "") + "）\n";
         }
         if (conv.replaced) msg += "手入力の <<〜>> を置き換え : " + conv.replaced + " か所\n";
+        if (retried.length) msg += "※ テンプレートの見えない場所に古い <<〜>> が残っているため、空欄の列を足して結合しました\n";
         if (conv.unknown.length) msg += "置き換えられなかった <<〜>> : " + conv.unknown.join("、") + "（一覧に同じ名前のフィールドがありません）\n";
         if (conv.note) msg += "※ " + conv.note + "\n";
         msg += "要確認のデータ : " + built.warns.length + " 件\n";
