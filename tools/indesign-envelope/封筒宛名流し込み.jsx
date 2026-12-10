@@ -857,7 +857,7 @@
     // ============================================================
     // 流し込み
     // ============================================================
-    function fillFrame(frame, lines, styles, opt) {
+    function fillFrame(frame, lines, styles, noCharStyle, opt) {
         var story = frame.parentStory;
         if (opt.forceHorizontal) {
             try { story.storyPreferences.storyOrientation = StoryHorizontalOrVertical.HORIZONTAL; } catch (e) {}
@@ -867,33 +867,46 @@
         for (var i = 0; i < lines.length; i++) texts.push(lines[i].text);
         story.contents = texts.join("\r");
 
+        // テンプレートに残っていた文字単位の書式（文字スタイル・手で変えたサイズなど）を外す
+        var whole = story.texts[0];
+        if (noCharStyle) { try { whole.applyCharacterStyle(noCharStyle); } catch (e) {} }
+
         var paras = story.paragraphs;
         var n = Math.min(paras.length, lines.length);
         for (i = 0; i < n; i++) {
             var st = styles[lines[i].style];
             if (st) paras[i].applyParagraphStyle(st, true);
         }
+        try { whole.clearOverrides(OverrideType.ALL); } catch (e) {}
 
         var shrunk = false;
-        if (opt.autoShrink && frame.overflows) shrunk = shrinkToFit(frame, opt);
+        if (opt.autoShrink && frame.overflows) shrunk = shrinkToFit(frame, lines, styles, opt);
         return { shrunk: shrunk, overflow: frame.overflows };
     }
 
-    function shrinkToFit(frame, opt) {
-        var story = frame.parentStory, changedAny = false;
-        for (var guard = 0; guard < 400 && frame.overflows; guard++) {
-            var changed = false;
-            for (var i = 0; i < story.paragraphs.length; i++) {
-                var p = story.paragraphs[i];
-                var sz = p.pointSize;
-                if (typeof sz !== "number" || !isFinite(sz)) continue;
-                var next = Math.round((sz - opt.shrinkStep) * 100) / 100;
-                if (next >= opt.minPoint) { p.pointSize = next; changed = true; }
-            }
-            if (!changed) break;
-            changedAny = true;
+    // あふれたときは、各段落スタイル本来のサイズを基準に全体を同じ比率で小さくする。
+    // 段落の中でサイズがばらつかず、郵便番号・住所・氏名の大小関係も保たれる。
+    function shrinkToFit(frame, lines, styles, opt) {
+        var paras = frame.parentStory.paragraphs;
+        var n = Math.min(paras.length, lines.length), base = [], maxB = 0, minB = 9999, i, b;
+        for (i = 0; i < n; i++) {
+            var st = styles[lines[i].style];
+            b = st ? st.pointSize : paras[i].pointSize;
+            if (typeof b !== "number" || !isFinite(b) || b <= 0) b = 10;
+            base.push(b);
+            if (b > maxB) maxB = b;
+            if (b < minB) minB = b;
         }
-        return changedAny;
+        if (n === 0) return false;
+        var ratio = 1, step = opt.shrinkStep / maxB, changed = false;
+        for (var guard = 0; guard < 400 && frame.overflows; guard++) {
+            var next = ratio - step;
+            if (minB * next < opt.minPoint) break;
+            ratio = next;
+            for (i = 0; i < n; i++) paras[i].pointSize = Math.round(base[i] * ratio * 100) / 100;
+            changed = true;
+        }
+        return changed;
     }
 
     function generate(doc, tmplPage, tmplFrame, records, cols, opt, log, where) {
@@ -902,6 +915,8 @@
         styles[opt.styleZip] = findParagraphStyle(doc, opt.styleZip);
         styles[opt.styleAddr] = findParagraphStyle(doc, opt.styleAddr);
         styles[opt.styleName] = findParagraphStyle(doc, opt.styleName);
+        var noCharStyle = null;   // 文字スタイル［なし］
+        try { noCharStyle = doc.characterStyles[0]; } catch (e) {}
 
         tmplFrame.label = opt.frameLabel;
 
@@ -939,7 +954,7 @@
             if (!frame) { warn("宛名フレームが見つかりません"); continue; }
 
             var lines = buildLines(rec.cells, cols, opt, warn);
-            var r = fillFrame(frame, lines, styles, opt);
+            var r = fillFrame(frame, lines, styles, noCharStyle, opt);
             if (r.shrunk) { stat.shrunk++; warn("長いため文字サイズを縮小しました"); }
             if (r.overflow) { stat.overflow++; warn("文字があふれています（フレームを広げるか手で調整してください）"); }
             stat.done++;
