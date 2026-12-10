@@ -68,7 +68,7 @@
     }
 
     function trimJ(s) {
-        return s.replace(/^[\s　﻿]+/, "").replace(/[\s　]+$/, "");
+        return s.replace(/^[\s\u3000\uFEFF]+/, "").replace(/[\s\u3000]+$/, "");
     }
 
     function indexOfArr(arr, v) {
@@ -89,17 +89,28 @@
     // 文字列の整形
     // ============================================================
     function toHankakuAlnum(s) {
-        return s.replace(/[０-９Ａ-Ｚａ-ｚ]/g, function (m) {
+        return s.replace(/[\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A]/g, function (m) {
             return String.fromCharCode(m.charCodeAt(0) - 0xFEE0);
         });
     }
 
     // ハイフンに見える文字を半角ハイフンに統一する。
     // 長音符「ー」は数字・英字に挟まれているときだけ変換し、「コーポ」などのカタカナ語は残す。
+    function isAlnum(c) {
+        return (c >= "0" && c <= "9") || (c >= "A" && c <= "Z") || (c >= "a" && c <= "z");
+    }
+
     function unifyHyphens(s) {
-        s = s.replace(/[－―‐‑‒–—−﹣]/g, "-");
-        s = s.replace(/([0-9A-Za-z])[ーｰ](?=[0-9A-Za-z])/g, "$1-");
-        return s;
+        s = s.replace(/[\uFF0D\u2015\u2010\u2011\u2012\u2013\u2014\u2212\uFE63]/g, "-");
+        if (s.indexOf("\u30FC") < 0 && s.indexOf("\uFF70") < 0) return s;
+        var out = [], c;
+        for (var i = 0; i < s.length; i++) {
+            c = s.charAt(i);
+            if ((c === "\u30FC" || c === "\uFF70") && i > 0 && i < s.length - 1 &&
+                isAlnum(s.charAt(i - 1)) && isAlnum(s.charAt(i + 1))) c = "-";
+            out.push(c);
+        }
+        return out.join("");
     }
 
     function normalizeText(v, opt, isAddress) {
@@ -107,14 +118,14 @@
         if (opt.toHankaku) s = toHankakuAlnum(s);
         if (opt.unifyHyphen && isAddress) s = unifyHyphens(s);
         s = trimJ(s);
-        s = s.replace(/　{2,}/g, "　").replace(/ {2,}/g, " ");
+        s = s.replace(/\u3000{2,}/g, "　").replace(/ {2,}/g, " ");
         return s;
     }
 
     // 郵便番号を NNN-NNNN に整える。7桁にならないものは元の文字列のまま返して警告対象にする
     function formatZip(v) {
         var s = trimJ(toHankakuAlnum(str(v)));
-        s = trimJ(s.replace(/^〒/, ""));
+        s = trimJ(s.replace(/^\u3012/, ""));
         if (s === "") return { text: "", ok: true };
         var d = s.replace(/[^0-9]/g, "");
         if (d.length === 7) return { text: d.substr(0, 3) + "-" + d.substr(3), ok: true };
@@ -304,91 +315,221 @@
     }
 
     // ---- XML（シート・共有文字列）の読み取り
+    //   InDesign の ExtendScript は正規表現の対応範囲が狭いため、
+    //   ここでは正規表現を使わず indexOf と substring だけで読む。
     function charFromCode(cp) {
         if (cp > 0xFFFF) { cp -= 0x10000; return String.fromCharCode(0xD800 + (cp >> 10), 0xDC00 + (cp & 0x3FF)); }
         return String.fromCharCode(cp);
     }
 
+    function isHex4(h) {
+        if (h.length !== 4) return false;
+        for (var i = 0; i < 4; i++) if ("0123456789abcdefABCDEF".indexOf(h.charAt(i)) < 0) return false;
+        return true;
+    }
+
+    // &amp; などの実体参照と、Excel 独自の _x000D_ 形式を元の文字に戻す
     function xmlUnescape(s) {
-        return s.replace(/&(#x[0-9A-Fa-f]+|#[0-9]+|lt|gt|amp|quot|apos);/g, function (m, e) {
-            if (e === "lt") return "<";
-            if (e === "gt") return ">";
-            if (e === "amp") return "&";
-            if (e === "quot") return '"';
-            if (e === "apos") return "'";
-            if (e.charAt(1) === "x") return charFromCode(parseInt(e.substr(2), 16));
-            return charFromCode(parseInt(e.substr(1), 10));
-        }).replace(/_x([0-9A-Fa-f]{4})_/g, function (m, h) {
-            return String.fromCharCode(parseInt(h, 16));
-        });
+        if (s.indexOf("&") < 0 && s.indexOf("_x") < 0) return s;
+        var out = [], i = 0, n = s.length, ch;
+        while (i < n) {
+            ch = s.charAt(i);
+            if (ch === "&") {
+                var semi = s.indexOf(";", i);
+                if (semi > i && semi - i <= 10) {
+                    var ent = s.substring(i + 1, semi), rep = null;
+                    if (ent === "lt") rep = "<";
+                    else if (ent === "gt") rep = ">";
+                    else if (ent === "amp") rep = "&";
+                    else if (ent === "quot") rep = '"';
+                    else if (ent === "apos") rep = "'";
+                    else if (ent.charAt(0) === "#") {
+                        var x = ent.charAt(1) === "x" || ent.charAt(1) === "X";
+                        var code = x ? parseInt(ent.substr(2), 16) : parseInt(ent.substr(1), 10);
+                        if (!isNaN(code)) rep = charFromCode(code);
+                    }
+                    if (rep !== null) { out.push(rep); i = semi + 1; continue; }
+                }
+            } else if (ch === "_" && s.charAt(i + 1) === "x" && s.charAt(i + 6) === "_" && isHex4(s.substr(i + 2, 4))) {
+                out.push(String.fromCharCode(parseInt(s.substr(i + 2, 4), 16)));
+                i += 7;
+                continue;
+            }
+            out.push(ch);
+            i++;
+        }
+        return out.join("");
     }
 
-    // <x:row> のような名前空間の接頭辞を外す
+    function isNameChar(c) {
+        return (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || (c >= "0" && c <= "9") ||
+               c === "_" || c === "-" || c === ".";
+    }
+
+    function isTagEnd(c) {
+        return c === ">" || c === "/" || c === " " || c === "\t" || c === "\r" || c === "\n";
+    }
+
+    // <x:row> のような名前空間の接頭辞を外す（付いていない普通の xlsx はそのまま返す）
     function stripPrefixes(xml) {
-        return xml.replace(/<(\/?)[A-Za-z][A-Za-z0-9]*:/g, "<$1");
+        var n = xml.length, pos = 0, lt, k, j, out = [];
+        // 先頭の要素に接頭辞がなければ何もしない
+        lt = xml.indexOf("<");
+        while (lt >= 0 && (xml.charAt(lt + 1) === "?" || xml.charAt(lt + 1) === "!")) lt = xml.indexOf("<", lt + 1);
+        if (lt < 0) return xml;
+        j = lt + 1;
+        while (j < n && isNameChar(xml.charAt(j))) j++;
+        if (xml.charAt(j) !== ":") return xml;
+
+        while (pos < n) {
+            lt = xml.indexOf("<", pos);
+            if (lt < 0) { out.push(xml.substring(pos)); break; }
+            out.push(xml.substring(pos, lt + 1));
+            k = lt + 1;
+            if (xml.charAt(k) === "/") { out.push("/"); k++; }
+            j = k;
+            while (j < n && isNameChar(xml.charAt(j))) j++;
+            pos = (j > k && xml.charAt(j) === ":") ? j + 1 : k;
+        }
+        return out.join("");
     }
 
-    function getAttr(attrs, name) {
-        var m = new RegExp("(?:^|\\s)" + name + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')").exec(attrs);
-        if (!m) return null;
-        return xmlUnescape(m[1] !== undefined && m[1] !== "" ? m[1] : (m[2] || ""));
+    // tag 要素の開始位置を探す（<t を探して <table に当たらないよう、名前の直後を確認）
+    function findTag(xml, tag, from) {
+        var open = "<" + tag, i = from;
+        while (true) {
+            i = xml.indexOf(open, i);
+            if (i < 0) return -1;
+            if (isTagEnd(xml.charAt(i + open.length))) return i;
+            i += open.length;
+        }
+    }
+
+    // tag 要素を順に fn(属性文字列, 中身) へ渡す
+    function eachElement(xml, tag, fn) {
+        var close = "</" + tag + ">", pos = 0, i, gt, self, attrs, inner, j;
+        while (true) {
+            i = findTag(xml, tag, pos);
+            if (i < 0) return;
+            gt = xml.indexOf(">", i);
+            if (gt < 0) return;
+            self = xml.charAt(gt - 1) === "/";
+            attrs = xml.substring(i + tag.length + 1, self ? gt - 1 : gt);
+            inner = "";
+            pos = gt + 1;
+            if (!self) {
+                j = xml.indexOf(close, pos);
+                if (j < 0) j = xml.length;
+                inner = xml.substring(pos, j);
+                pos = j + close.length;
+            }
+            if (fn(attrs, inner) === false) return;
+        }
+    }
+
+    function firstElementText(xml, tag) {
+        var found = null;
+        eachElement(xml, tag, function (a, inner) { found = inner; return false; });
+        return found;
+    }
+
+    function removeElements(xml, tag) {
+        var close = "</" + tag + ">", out = [], pos = 0, i, gt, j;
+        while (true) {
+            i = findTag(xml, tag, pos);
+            if (i < 0) { out.push(xml.substring(pos)); break; }
+            out.push(xml.substring(pos, i));
+            gt = xml.indexOf(">", i);
+            if (gt < 0) break;
+            if (xml.charAt(gt - 1) === "/") { pos = gt + 1; continue; }
+            j = xml.indexOf(close, gt);
+            pos = (j < 0) ? xml.length : j + close.length;
+        }
+        return out.join("");
+    }
+
+    // 属性文字列 → { 名前: 値 }
+    function parseAttrs(s) {
+        var o = {}, i = 0, n = s.length, st, name, q, e, WS = " \t\r\n";
+        while (i < n) {
+            while (i < n && (WS + "/").indexOf(s.charAt(i)) >= 0) i++;
+            st = i;
+            while (i < n && s.charAt(i) !== "=" && WS.indexOf(s.charAt(i)) < 0) i++;
+            name = s.substring(st, i);
+            while (i < n && WS.indexOf(s.charAt(i)) >= 0) i++;
+            if (s.charAt(i) !== "=") { if (name === "") break; continue; }
+            i++;
+            while (i < n && WS.indexOf(s.charAt(i)) >= 0) i++;
+            q = s.charAt(i);
+            if (q !== '"' && q !== "'") break;
+            e = s.indexOf(q, i + 1);
+            if (e < 0) break;
+            o[name] = xmlUnescape(s.substring(i + 1, e));
+            i = e + 1;
+        }
+        return o;
     }
 
     // <si> や <is> の中の文字列。ふりがな（<rPh>）は除く
     function richText(inner) {
-        inner = inner.replace(/<rPh\b[\s\S]*?<\/rPh>/g, "");
-        var t = "", re = /<t\b[^>]*>([\s\S]*?)<\/t>/g, m;
-        while ((m = re.exec(inner)) !== null) t += m[1];
-        return xmlUnescape(t);
+        var t = [];
+        eachElement(removeElements(inner, "rPh"), "t", function (a, txt) { t.push(txt); });
+        return xmlUnescape(t.join(""));
     }
 
     function parseSharedStrings(xml) {
         var list = [];
         if (!xml) return list;
-        xml = stripPrefixes(xml);
-        var re = /<si\b[^>]*?(?:\/>|>([\s\S]*?)<\/si>)/g, m;
-        while ((m = re.exec(xml)) !== null) list.push(richText(m[1] || ""));
+        eachElement(stripPrefixes(xml), "si", function (a, inner) { list.push(richText(inner)); });
         return list;
     }
 
+    // "AB12" → 27（0 始まりの列番号）
     function colIndex(ref) {
-        var m = /^\$?([A-Za-z]+)/.exec(ref), n = 0;
-        if (!m) return -1;
-        var s = m[1].toUpperCase();
-        for (var i = 0; i < s.length; i++) n = n * 26 + (s.charCodeAt(i) - 64);
+        var n = 0, i = (ref.charAt(0) === "$") ? 1 : 0, c;
+        for (; i < ref.length; i++) {
+            c = ref.charCodeAt(i);
+            if (c >= 97 && c <= 122) c -= 32;
+            if (c < 65 || c > 90) break;
+            n = n * 26 + (c - 64);
+        }
         return n - 1;
     }
 
     function parseSheet(xml, shared) {
-        xml = stripPrefixes(xml);
-        var rows = [], rre = /<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g, rm, nextRow = 0;
-        while ((rm = rre.exec(xml)) !== null) {
-            var rAttr = getAttr(rm[1], "r");
-            var ri = rAttr ? parseInt(rAttr, 10) - 1 : nextRow;
+        var rows = [], nextRow = 0;
+        eachElement(stripPrefixes(xml), "row", function (rAttrs, body) {
+            var ra = parseAttrs(rAttrs);
+            var ri = ra.r ? parseInt(ra.r, 10) - 1 : nextRow;
+            if (isNaN(ri) || ri < 0) ri = nextRow;
             nextRow = ri + 1;
-            var row = [], cre = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g, cm, nextCol = 0;
-            var body = rm[2] || "";
-            while ((cm = cre.exec(body)) !== null) {
-                var ref = getAttr(cm[1], "r");
-                var ci = ref ? colIndex(ref) : nextCol;
+            var row = [], nextCol = 0;
+            eachElement(body, "c", function (cAttrs, inner) {
+                var ca = parseAttrs(cAttrs);
+                var ci = ca.r ? colIndex(ca.r) : nextCol;
                 if (ci < 0) ci = nextCol;
                 nextCol = ci + 1;
-                var t = getAttr(cm[1], "t") || "", inner = cm[2] || "", val = "";
+                var t = ca.t || "", val = "";
                 if (t === "inlineStr") {
-                    var im = /<is\b[^>]*>([\s\S]*?)<\/is>/.exec(inner);
-                    val = im ? richText(im[1]) : "";
+                    var is = firstElementText(inner, "is");
+                    val = (is === null) ? "" : richText(is);
                 } else {
-                    var vm = /<v\b[^>]*>([\s\S]*?)<\/v>/.exec(inner);
-                    var raw = vm ? xmlUnescape(vm[1]) : "";
-                    if (t === "s") { var k = parseInt(raw, 10); val = (k >= 0 && k < shared.length) ? shared[k] : ""; }
-                    else if (t === "b") val = (raw === "1") ? "TRUE" : (raw === "0" ? "FALSE" : raw);
-                    else val = raw;
+                    var v = firstElementText(inner, "v");
+                    var raw = (v === null) ? "" : xmlUnescape(v);
+                    if (t === "s") {
+                        var k = parseInt(raw, 10);
+                        val = (k >= 0 && k < shared.length) ? shared[k] : "";
+                    } else if (t === "b") {
+                        val = (raw === "1") ? "TRUE" : (raw === "0" ? "FALSE" : raw);
+                    } else {
+                        val = raw;
+                    }
                 }
                 while (row.length < ci) row.push("");
                 row[ci] = val;
-            }
+            });
             rows[ri] = row;
-        }
+        });
         for (var i = 0; i < rows.length; i++) if (!rows[i]) rows[i] = [];
         return rows;
     }
@@ -398,21 +539,24 @@
         var wb = zipReadText(bin, entries, "xl/workbook.xml");
         var rels = zipReadText(bin, entries, "xl/_rels/workbook.xml.rels");
         if (wb && rels) {
-            wb = stripPrefixes(wb);
-            rels = stripPrefixes(rels);
-            var targets = {}, m, re = /<Relationship\b([^>]*?)\/?>/g;
-            while ((m = re.exec(rels)) !== null) targets[getAttr(m[1], "Id")] = getAttr(m[1], "Target");
-            re = /<sheet\b([^>]*?)\/?>/g;
-            while ((m = re.exec(wb)) !== null) {
-                var idm = /\s[A-Za-z0-9]+:id\s*=\s*"([^"]*)"/.exec(m[1]);
-                var target = idm ? targets[idm[1]] : null;
-                if (!target) continue;
-                target = target.replace(/\\/g, "/");
-                var path = (target.charAt(0) === "/") ? target.substr(1) : "xl/" + target.replace(/^\.\//, "");
-                var state = getAttr(m[1], "state") || "visible";
-                if (!entries[path.toLowerCase()]) continue;
-                sheets.push({ name: getAttr(m[1], "name") || path, path: path, hidden: state !== "visible" });
-            }
+            var targets = {};
+            eachElement(stripPrefixes(rels), "Relationship", function (a) {
+                var o = parseAttrs(a);
+                if (o.Id) targets[o.Id] = o.Target;
+            });
+            eachElement(stripPrefixes(wb), "sheet", function (a) {
+                var o = parseAttrs(a), rid = null, key;
+                for (key in o) {
+                    if (key.length > 3 && key.substr(key.length - 3) === ":id") { rid = o[key]; break; }
+                }
+                var target = rid ? targets[rid] : null;
+                if (!target) return;
+                target = target.split("\\").join("/");
+                if (target.substr(0, 2) === "./") target = target.substr(2);
+                var path = (target.charAt(0) === "/") ? target.substr(1) : "xl/" + target;
+                if (!entries[path.toLowerCase()]) return;
+                sheets.push({ name: o.name || path, path: path, hidden: (o.state || "visible") !== "visible" });
+            });
         }
         if (sheets.length === 0 && entries["xl/worksheets/sheet1.xml"]) {
             sheets.push({ name: "Sheet1", path: "xl/worksheets/sheet1.xml", hidden: false });
@@ -433,24 +577,35 @@
 
     // chooseSheet(シート一覧) → 選んだシート（表示中のシートが複数あるときだけ呼ぶ）
     function readXlsx(file, chooseSheet) {
-        var bin = readBinaryFile(file);
-        if (bin.length < 22 || bin.substr(0, 2) !== "PK") {
-            throw new Error("xlsx ファイルとして読み取れませんでした。\n" +
-                "パスワードで保護されたブックは読めません。保護を解除して保存し直してください。");
-        }
-        var entries = zipEntries(bin);
-        var sheets = listSheets(bin, entries), visible = [];
-        for (var i = 0; i < sheets.length; i++) if (!sheets[i].hidden) visible.push(sheets[i]);
-        if (visible.length === 0) visible = sheets;
-        if (visible.length === 0) throw new Error("ブックにシートが見つかりません。");
+        var stage = "ファイルの読み込み";
+        try {
+            var bin = readBinaryFile(file);
+            if (bin.length < 22 || bin.substr(0, 2) !== "PK") {
+                throw new Error("xlsx ファイルとして読み取れませんでした。\n" +
+                    "パスワードで保護されたブックは読めません。保護を解除して保存し直してください。");
+            }
+            stage = "ZIP の目次";
+            var entries = zipEntries(bin);
+            stage = "シート一覧";
+            var sheets = listSheets(bin, entries), visible = [];
+            for (var i = 0; i < sheets.length; i++) if (!sheets[i].hidden) visible.push(sheets[i]);
+            if (visible.length === 0) visible = sheets;
+            if (visible.length === 0) throw new Error("ブックにシートが見つかりません。");
 
-        var sheet = visible[0];
-        if (visible.length > 1 && chooseSheet) {
-            sheet = chooseSheet(visible);
-            if (!sheet) throw new Error("シートの選択がキャンセルされました。");
+            var sheet = visible[0];
+            if (visible.length > 1 && chooseSheet) {
+                stage = "シートの選択";
+                sheet = chooseSheet(visible);
+                if (!sheet) throw new Error("シートの選択がキャンセルされました。");
+            }
+            stage = "共有文字列";
+            var shared = parseSharedStrings(zipReadText(bin, entries, "xl/sharedStrings.xml"));
+            stage = "シート「" + sheet.name + "」";
+            return parseSheet(zipReadText(bin, entries, sheet.path), shared);
+        } catch (e) {
+            if (!e.stage) { try { e.stage = stage; } catch (e2) {} }
+            throw e;
         }
-        var shared = parseSharedStrings(zipReadText(bin, entries, "xl/sharedStrings.xml"));
-        return parseSheet(zipReadText(bin, entries, sheet.path), shared);
     }
 
     function chooseSheetDialog(sheets) {
@@ -533,7 +688,7 @@
     // 列の判定
     // ============================================================
     function normHeader(h) {
-        return toHankakuAlnum(trimJ(str(h))).replace(/[\s　]/g, "");
+        return toHankakuAlnum(trimJ(str(h))).replace(/[\s\u3000]/g, "");
     }
 
     function detectColumns(header) {
@@ -541,10 +696,10 @@
         for (var i = 0; i < header.length; i++) {
             var h = normHeader(header[i]);
             if (h === "") continue;
-            if (/^(宛名|氏名|名前|会社名|団体名|部署|部署名)[0-9]*$/.test(h)) cols.name.push(i);
-            else if (/^敬称$/.test(h)) { if (cols.honor < 0) cols.honor = i; }
-            else if (/^(〒|郵便番号|郵便No\.?|ZIP)$/i.test(h)) { if (cols.zip < 0) cols.zip = i; }
-            else if (/^(住所|所在地)[0-9]*(行目)?$/.test(h)) cols.addr.push(i);
+            if (/^(\u5B9B\u540D|\u6C0F\u540D|\u540D\u524D|\u4F1A\u793E\u540D|\u56E3\u4F53\u540D|\u90E8\u7F72|\u90E8\u7F72\u540D)[0-9]*$/.test(h)) cols.name.push(i);
+            else if (/^\u656C\u79F0$/.test(h)) { if (cols.honor < 0) cols.honor = i; }
+            else if (/^(\u3012|\u90F5\u4FBF\u756A\u53F7|\u90F5\u4FBFNo\.?|ZIP)$/i.test(h)) { if (cols.zip < 0) cols.zip = i; }
+            else if (/^(\u4F4F\u6240|\u6240\u5728\u5730)[0-9]*(\u884C\u76EE)?$/.test(h)) cols.addr.push(i);
         }
         return cols;
     }
@@ -603,7 +758,7 @@
     // 宛名フレームの検出
     // ============================================================
     function isMergePlaceholder(s) {
-        return /<<[^>]+>>|«[^»]+»|《[^》]+》/.test(s);
+        return /<<[^>]+>>|\u00AB[^\u00BB]+\u00BB|\u300A[^\u300B]+\u300B/.test(s);
     }
 
     function textFramesOf(page) {
@@ -905,13 +1060,21 @@
             f.encoding = "UTF-8";
             f.lineFeed = (File.fs === "Windows") ? "Windows" : "Unix";
             f.open("w");
-            f.write("﻿");
+            f.write("\uFEFF");
             for (var i = 0; i < lines.length; i++) f.writeln(lines[i]);
             f.close();
             return f;
         } catch (e) {
             return null;
         }
+    }
+
+    // エラーがスクリプトの何行目で起きたか（問い合わせ用）
+    function errorWhere(e) {
+        var w = [];
+        if (e && e.stage) w.push("処理: " + e.stage);
+        if (e && e.line) w.push("スクリプト " + e.line + " 行目");
+        return w.length ? "\n\n（" + w.join(" / ") + "）" : "";
     }
 
     // ============================================================
@@ -962,7 +1125,7 @@
         try {
             rows = readDataFile(dataFile, opt);
         } catch (e) {
-            alert("データを読み込めませんでした。\n\n" + e.message, SCRIPT_NAME);
+            alert("データを読み込めませんでした。\n\n" + e.message + errorWhere(e), SCRIPT_NAME);
             return;
         }
         var hIdx = opt.headerRow - 1;
@@ -1001,7 +1164,7 @@
                 stat = generate(doc, tmplPage, tmplFrame, records, cols, opt, log);
             }, ScriptLanguage.JAVASCRIPT, undefined, UndoModes.ENTIRE_SCRIPT, SCRIPT_NAME);
         } catch (e) {
-            alert("処理中にエラーが発生しました。\n\n" + e.message + (e.line ? "（" + e.line + "行目）" : ""), SCRIPT_NAME);
+            alert("処理中にエラーが発生しました。\n\n" + e.message + errorWhere(e), SCRIPT_NAME);
             return;
         }
         var sec = Math.round((new Date().getTime() - t0) / 100) / 10;
