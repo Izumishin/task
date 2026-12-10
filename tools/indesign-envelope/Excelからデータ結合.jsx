@@ -1422,6 +1422,61 @@
     }
 
     // ============================================================
+    // スクリプトによる差し込み（InDesign のデータ結合が使えないときの代わり）
+    //   テンプレートのコピーを作り、ページを件数分複製して、<<〜>> をページごとに置き換える。
+    //   テンプレート自体は変更しない。
+    // ============================================================
+    function uniqueFile(dir, base, ext) {
+        var f = new File(dir + "/" + base + ext), n = 2;
+        while (f.exists) { f = new File(dir + "/" + base + "_" + n + ext); n++; }
+        return f;
+    }
+
+    // 本物のデータ結合フィールドを、ただの文字 <<名前>> に変える
+    function placeholdersToText(m) {
+        var out = { text: 0, failed: 0, image: 0 }, list = [], i;
+        try { list = m.dataMergeTextPlaceholders.everyItem().getElements(); } catch (e) {}
+        for (i = list.length - 1; i >= 0; i--) {
+            var ph = list[i], name = "", a, len;
+            try { name = str(ph.field.fieldName); } catch (e) {}
+            try {
+                a = ph.storyOffset.index; len = ph.length;
+                var st = null;
+                try { st = ph.parentStory; } catch (e0) {}
+                if (!st) st = ph.parent;
+                var r = st.characters.itemByRange(a, a + len - 1);
+                if (name === "") name = scanPlaceholders(str(r.contents))[0] || "";
+                if (name === "") { out.failed++; continue; }
+                r.contents = "<<" + name + ">>";
+                out.text++;
+            } catch (e) { out.failed++; }
+        }
+        try { out.image = m.dataMergeImagePlaceholders.length; } catch (e) {}
+        try { out.image += m.dataMergeQrcodePlaceholders.length; } catch (e) {}
+        return out;
+    }
+
+    function scriptMerge(doc, count, outFile, prog) {
+        var uil = app.scriptPreferences.userInteractionLevel, m;
+        doc.saveACopy(outFile);
+        try {
+            app.scriptPreferences.userInteractionLevel = UserInteractionLevels.NEVER_INTERACT;
+            m = app.open(outFile, true);
+        } finally {
+            app.scriptPreferences.userInteractionLevel = uil;
+        }
+        if (m && m.constructor.name === "Array") m = m[0];
+        var info = placeholdersToText(m);
+        var spreads = m.spreads.everyItem().getElements();
+        prog.setMax(count);
+        for (var r = 1; r < count; r++) {
+            if (r % 10 === 1) prog.set(r, "ページを作っています " + (r + 1) + " / " + count + " 件");
+            for (var s2 = 0; s2 < spreads.length; s2++) spreads[s2].duplicate(LocationOptions.AT_END);
+        }
+        return { doc: m, info: info };
+    }
+
+    // ============================================================
     // あふれた枠の調整
     // ============================================================
     function round1(v) { return Math.round(v * 10) / 10; }
@@ -1957,7 +2012,12 @@
         var typed = hasTypedPlaceholders(doc), tplPages = doc.pages.length;
         var oldUIL = app.scriptPreferences.userInteractionLevel;
         var retried = [], mergeErr = null;
-        try {
+        // 本物のデータ結合フィールドが1つもない（手入力の <<〜>> だけ）なら、最初からスクリプトで差し込む
+        var noRealFields = !!(tmpl.diag && tmpl.diag.ph === 0);
+        if (noRealFields) {
+            where.stage = "データ結合の実行";
+            mergeErr = new Error("テンプレートに InDesign のデータ結合フィールドがありません");
+        } else try {
             app.scriptPreferences.userInteractionLevel = UserInteractionLevels.INTERACT_WITH_ALL;
             try {
                 mdoc = runMerge(doc, mergeFile, where, tmpl.used);
@@ -1983,6 +2043,33 @@
             mergeErr = e;
         }
         app.scriptPreferences.userInteractionLevel = oldUIL;
+
+        // InDesign のデータ結合がテンプレートを受け付けないときは、スクリプトで差し込む
+        var own = null, ownErr = null;
+        if (mergeErr && where.stage === "データ結合の実行") {
+            var outDir = mergeFile.parent.fsName;
+            var outFile = uniqueFile(outDir, stem + "_差し込み結果", ".indd");
+            var prog0 = progressWindow(SCRIPT_NAME, recs.length);
+            var redraw0 = app.scriptPreferences.enableRedraw;
+            try {
+                app.scriptPreferences.enableRedraw = false;
+                try {
+                    own = scriptMerge(doc, recs.length, outFile, prog0);
+                } catch (e3) {
+                    if (outFile.exists) throw e3;
+                    // 保存できない場所なら、デスクトップに作る
+                    outFile = uniqueFile(Folder.desktop.fsName, stem + "_差し込み結果", ".indd");
+                    own = scriptMerge(doc, recs.length, outFile, prog0);
+                }
+                mdoc = own.doc;
+                typed = true;
+                mergeErr = null;
+            } catch (e4) {
+                ownErr = e4;
+            }
+            app.scriptPreferences.enableRedraw = redraw0;
+            prog0.close();
+        }
         if (mergeErr) {
             var e = mergeErr;
             var detail = "";
@@ -1998,6 +2085,7 @@
                          "\n\n上の一覧で足りないものがない場合は、マスターページ・非表示のレイヤー・ペーストボードに、" +
                          "古い <<〜>> のフィールドが残っていないか確認してください。";
             }
+            if (ownErr) detail += "\n\nスクリプトでの差し込みもできませんでした: " + ownErr.message + errorWhere({ stage: "スクリプトでの差し込み", line: ownErr.line });
             alert("データ結合でエラーが発生しました。\n\n" + e.message + detail + errorWhere({ stage: where.stage, line: e.line }), SCRIPT_NAME);
             return;
         }
@@ -2028,6 +2116,8 @@
         }
         app.scriptPreferences.enableRedraw = redraw;
         prog.close();
+        var saved = false;
+        if (own) { try { mdoc.save(); saved = true; } catch (e) {} }
         var sec = Math.round((new Date().getTime() - t0) / 100) / 10;
 
         // ログ
@@ -2040,7 +2130,9 @@
             "[フィールドの対応]"];
         for (var k = 0; k < tmpl.names.length; k++) lines.push(showName(tmpl.names[k]) + " ← " + mapLabel(res.maps[k], res.header));
         for (k = 0; k < tmpl.extra.length; k++) lines.push(showName(tmpl.extra[k]) + " ← （テンプレートで未使用のため空欄）");
-        if (retried.length) lines.push("", "[再実行] 見えない場所の古い <<〜>> のため、空欄の列を足して結合: " + retried.join(" / "));
+        if (own) lines.push("", "[スクリプトで差し込み] InDesign のデータ結合がテンプレートを受け付けなかったため、テンプレートのコピーに直接差し込みました: " + mdoc.fullName.fsName +
+            "（フィールド " + own.info.text + " 個を文字に変換" + (own.info.failed ? "・変換できず " + own.info.failed + " 個" : "") + (own.info.image ? "・画像/QR は未対応 " + own.info.image + " 個" : "") + "）");
+        if (retried.length && !own) lines.push("", "[再実行] 見えない場所の古い <<〜>> のため、空欄の列を足して結合: " + retried.join(" / "));
         lines.push("", "[手入力の <<〜>> の置き換え] " + conv.replaced + " か所" + (conv.note ? "（" + conv.note + "）" : ""));
         for (k = 0; k < conv.unknown.length; k++) lines.push("置き換えられず: <<" + conv.unknown[k] + ">>（同じ名前のフィールドが一覧にありません）");
         lines.push("", "[要確認のデータ] " + built.warns.length + " 件");
@@ -2050,14 +2142,19 @@
         var logFile = writeTextFile(new File(mergeFile.parent.fsName + "/" + stem + "_データ結合ログ.txt"), lines);
 
         var msg = "完了しました（" + sec + " 秒）\n\n" +
-                  "結合 : " + recs.length + " 件 → 新しいドキュメント「" + mdoc.name + "」\n" +
+                  "結合 : " + recs.length + " 件 → " + (own ? "スクリプトで差し込み「" : "新しいドキュメント「") + mdoc.name + "」\n" +
                   "あふれを自動調整 : " + fit.fitted + " 枠\n";
         if (fit.over) {
             msg += "入りきらない枠 : " + fit.over + " 枠（ページ " +
                    fit.overPages.slice(0, 15).join(", ") + (fit.overPages.length > 15 ? " ほか" : "") + "）\n";
         }
         if (conv.replaced) msg += "手入力の <<〜>> を置き換え : " + conv.replaced + " か所\n";
-        if (retried.length) msg += "※ テンプレートの見えない場所に古い <<〜>> が残っているため、空欄の列を足して結合しました\n";
+        if (own) {
+            msg += "※ " + (noRealFields ? "テンプレートの <<〜>> が手入力の文字だけなので" : "InDesign のデータ結合がこのテンプレートを受け付けなかったため") +
+                   "、テンプレートのコピーにスクリプトで直接差し込みました（テンプレートは変更していません）\n";
+            if (own.info.image) msg += "※ 画像・QR コードのフィールド " + own.info.image + " 個は差し込めません\n";
+        }
+        if (retried.length && !own) msg += "※ テンプレートの見えない場所に古い <<〜>> が残っているため、空欄の列を足して結合しました\n";
         if (conv.unknown.length) msg += "置き換えられなかった <<〜>> : " + conv.unknown.join("、") + "（一覧に同じ名前のフィールドがありません）\n";
         if (conv.note) msg += "※ " + conv.note + "\n";
         msg += "要確認のデータ : " + built.warns.length + " 件\n";
@@ -2066,7 +2163,9 @@
         }
         if (fitErr) msg += "\n※ あふれの調整中にエラーが発生しました: " + fitErr.message + errorWhere(fitErr) + "\n";
         if (logFile) msg += "\nログ: " + logFile.fsName;
-        msg += "\n\n結合結果は保存されていません。確認して保存してください。" +
+        if (own) msg += "\n\n結果は " + (saved ? "保存しました: " : "まだ保存されていません（保存先の予定: ") + mdoc.fullName.fsName + (saved ? "" : "）") +
+                        "\n（中身を確認してから印刷してください）";
+        else msg += "\n\n結合結果は保存されていません。確認して保存してください。" +
                "\n（あふれの自動調整は Ctrl+Z / ⌘+Z 1回で取り消せます）";
         alert(msg, SCRIPT_NAME);
     }
