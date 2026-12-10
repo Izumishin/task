@@ -126,17 +126,349 @@
     // ============================================================
     function readDataFile(file, opt) {
         var ext = (file.name.match(/\.([^.]+)$/) || ["", ""])[1].toLowerCase();
-        if (ext === "xlsx" || ext === "xlsm" || ext === "xls") return readExcel(file);
+        if (ext === "xlsx" || ext === "xlsm") return readXlsx(file, chooseSheetDialog);
+        if (ext === "xls") throw new Error("古い形式の .xls は読めません。\nExcel で［名前を付けて保存］→「Excel ブック (*.xlsx)」で保存し直してください。");
         if (ext === "csv" || ext === "txt" || ext === "tsv") return readDelimited(file, ENCODINGS[opt.encoding]);
-        throw new Error("対応していないファイル形式です: ." + ext + "\n（.xlsx / .xls / .csv / .txt を選んでください）");
+        throw new Error("対応していないファイル形式です: ." + ext + "\n（.xlsx / .csv / .txt を選んでください）");
     }
 
-    function isUserCancel(e) {
-        var m = str(e && e.message);
-        return /キャンセル|cancel/i.test(m);
+    // ============================================================
+    // .xlsx の直接読み込み
+    //   .xlsx は ZIP で圧縮された XML の集まりなので、ZIP を展開して
+    //   シートの XML から文字列を取り出す。InDesign の Excel 読み込み機能や
+    //   Excel 本体は使わないため、読み込みオプションも一時ドキュメントも出ない。
+    // ============================================================
+    function u16(s, p) { return (s.charCodeAt(p) & 255) | ((s.charCodeAt(p + 1) & 255) << 8); }
+    function u32(s, p) { return u16(s, p) + u16(s, p + 2) * 65536; }
+
+    function zipEntries(bin) {
+        var n = bin.length, eocd = -1, stop = Math.max(0, n - 65557), i;
+        for (i = n - 22; i >= stop; i--) {
+            if (bin.charCodeAt(i) === 0x50 && bin.charCodeAt(i + 1) === 0x4B &&
+                bin.charCodeAt(i + 2) === 0x05 && bin.charCodeAt(i + 3) === 0x06) { eocd = i; break; }
+        }
+        if (eocd < 0) throw new Error("xlsx ファイルとして読み取れませんでした。\nファイルが壊れているか、パスワードで保護されている可能性があります。");
+        var count = u16(bin, eocd + 10), p = u32(bin, eocd + 16), out = {};
+        for (var e = 0; e < count; e++) {
+            if (u32(bin, p) !== 0x02014B50) throw new Error("xlsx ファイルの目次が壊れています。");
+            var nlen = u16(bin, p + 28), xlen = u16(bin, p + 30), clen = u16(bin, p + 32);
+            var name = bin.substr(p + 46, nlen);
+            out[name.toLowerCase()] = { method: u16(bin, p + 10), csize: u32(bin, p + 20), loff: u32(bin, p + 42) };
+            p += 46 + nlen + xlen + clen;
+        }
+        return out;
     }
 
-    // Excel を開いていると作られるロックファイル（~$ファイル名）があるか
+    function zipReadText(bin, entries, name) {
+        var en = entries[name.toLowerCase()];
+        if (!en) return null;
+        var lo = en.loff;
+        if (u32(bin, lo) !== 0x04034B50) throw new Error("xlsx ファイルの中身が壊れています: " + name);
+        var start = lo + 30 + u16(bin, lo + 26) + u16(bin, lo + 28), bytes, i;
+        if (en.method === 0) {
+            bytes = [];
+            for (i = 0; i < en.csize; i++) bytes.push(bin.charCodeAt(start + i) & 255);
+        } else if (en.method === 8) {
+            bytes = inflateRaw(bin, start, start + en.csize);
+        } else {
+            throw new Error("対応していない圧縮形式です（" + en.method + "）: " + name);
+        }
+        return utf8Decode(bytes);
+    }
+
+    // ---- Deflate 展開（RFC 1951）
+    var LBASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+    var LEXT = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+    var DBASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
+    var DEXT = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+    var CLORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+
+    function huffman(lengths, n) {
+        var count = [], symbol = [], offs = [], len, sym;
+        for (len = 0; len < 16; len++) count[len] = 0;
+        for (sym = 0; sym < n; sym++) count[lengths[sym] || 0]++;
+        offs[1] = 0;
+        for (len = 1; len < 15; len++) offs[len + 1] = offs[len] + count[len];
+        for (sym = 0; sym < n; sym++) if (lengths[sym]) symbol[offs[lengths[sym]]++] = sym;
+        return { count: count, symbol: symbol };
+    }
+
+    var FIXED_L = null, FIXED_D = null;
+    function fixedTables() {
+        if (FIXED_L) return;
+        var l = [], d = [], i;
+        for (i = 0; i < 144; i++) l[i] = 8;
+        for (; i < 256; i++) l[i] = 9;
+        for (; i < 280; i++) l[i] = 7;
+        for (; i < 288; i++) l[i] = 8;
+        for (i = 0; i < 30; i++) d[i] = 5;
+        FIXED_L = huffman(l, 288);
+        FIXED_D = huffman(d, 30);
+    }
+
+    function inflateRaw(src, pos, end) {
+        var out = [], bitbuf = 0, bitcnt = 0;
+        function bits(need) {
+            while (bitcnt < need) {
+                if (pos >= end) throw new Error("xlsx の圧縮データが途中で切れています。");
+                bitbuf |= (src.charCodeAt(pos++) & 255) << bitcnt;
+                bitcnt += 8;
+            }
+            var v = bitbuf & ((1 << need) - 1);
+            bitbuf >>>= need;
+            bitcnt -= need;
+            return v;
+        }
+        function decode(h) {
+            var code = 0, first = 0, index = 0, count;
+            for (var len = 1; len < 16; len++) {
+                code |= bits(1);
+                count = h.count[len];
+                if (code - count < first) return h.symbol[index + (code - first)];
+                index += count;
+                first = (first + count) << 1;
+                code <<= 1;
+            }
+            throw new Error("xlsx の圧縮データが壊れています。");
+        }
+        var last, type, i, lcode, dcode;
+        do {
+            last = bits(1);
+            type = bits(2);
+            if (type === 0) {
+                bitbuf = 0; bitcnt = 0;
+                var slen = u16(src, pos);
+                pos += 4;
+                for (i = 0; i < slen; i++) out.push(src.charCodeAt(pos++) & 255);
+                continue;
+            }
+            if (type === 1) {
+                fixedTables();
+                lcode = FIXED_L; dcode = FIXED_D;
+            } else if (type === 2) {
+                var nlen = bits(5) + 257, ndist = bits(5) + 1, ncode = bits(4) + 4;
+                var lens = [];
+                for (i = 0; i < 19; i++) lens[i] = 0;
+                for (i = 0; i < ncode; i++) lens[CLORDER[i]] = bits(3);
+                var clcode = huffman(lens, 19);
+                var all = [], idx = 0;
+                while (idx < nlen + ndist) {
+                    var c = decode(clcode);
+                    if (c < 16) { all[idx++] = c; continue; }
+                    var val = 0, rep;
+                    if (c === 16) {
+                        if (idx === 0) throw new Error("xlsx の圧縮データが壊れています。");
+                        val = all[idx - 1];
+                        rep = 3 + bits(2);
+                    } else if (c === 17) rep = 3 + bits(3);
+                    else rep = 11 + bits(7);
+                    while (rep-- > 0) all[idx++] = val;
+                }
+                lcode = huffman(all.slice(0, nlen), nlen);
+                dcode = huffman(all.slice(nlen, nlen + ndist), ndist);
+            } else {
+                throw new Error("xlsx の圧縮データが壊れています。");
+            }
+            for (;;) {
+                var sym = decode(lcode);
+                if (sym < 256) { out.push(sym); continue; }
+                if (sym === 256) break;
+                sym -= 257;
+                if (sym >= 29) throw new Error("xlsx の圧縮データが壊れています。");
+                var L = LBASE[sym] + bits(LEXT[sym]);
+                var ds = decode(dcode);
+                if (ds >= 30) throw new Error("xlsx の圧縮データが壊れています。");
+                var from = out.length - (DBASE[ds] + bits(DEXT[ds]));
+                if (from < 0) throw new Error("xlsx の圧縮データが壊れています。");
+                for (i = 0; i < L; i++) out.push(out[from + i]);
+            }
+        } while (!last);
+        return out;
+    }
+
+    function utf8Decode(b) {
+        var parts = [], chunk = [], i = 0, n = b.length, c, cp;
+        if (n >= 3 && b[0] === 0xEF && b[1] === 0xBB && b[2] === 0xBF) i = 3;
+        while (i < n) {
+            c = b[i++];
+            if (c < 0x80) cp = c;
+            else if (c < 0xE0) cp = ((c & 0x1F) << 6) | (b[i++] & 0x3F);
+            else if (c < 0xF0) { cp = (c & 0x0F) << 12; cp |= (b[i++] & 0x3F) << 6; cp |= b[i++] & 0x3F; }
+            else { cp = (c & 0x07) << 18; cp |= (b[i++] & 0x3F) << 12; cp |= (b[i++] & 0x3F) << 6; cp |= b[i++] & 0x3F; }
+            if (cp > 0xFFFF) { cp -= 0x10000; chunk.push(0xD800 + (cp >> 10), 0xDC00 + (cp & 0x3FF)); }
+            else chunk.push(cp);
+            if (chunk.length >= 256) { parts.push(String.fromCharCode.apply(null, chunk)); chunk = []; }
+        }
+        if (chunk.length) parts.push(String.fromCharCode.apply(null, chunk));
+        return parts.join("");
+    }
+
+    // ---- XML（シート・共有文字列）の読み取り
+    function charFromCode(cp) {
+        if (cp > 0xFFFF) { cp -= 0x10000; return String.fromCharCode(0xD800 + (cp >> 10), 0xDC00 + (cp & 0x3FF)); }
+        return String.fromCharCode(cp);
+    }
+
+    function xmlUnescape(s) {
+        return s.replace(/&(#x[0-9A-Fa-f]+|#[0-9]+|lt|gt|amp|quot|apos);/g, function (m, e) {
+            if (e === "lt") return "<";
+            if (e === "gt") return ">";
+            if (e === "amp") return "&";
+            if (e === "quot") return '"';
+            if (e === "apos") return "'";
+            if (e.charAt(1) === "x") return charFromCode(parseInt(e.substr(2), 16));
+            return charFromCode(parseInt(e.substr(1), 10));
+        }).replace(/_x([0-9A-Fa-f]{4})_/g, function (m, h) {
+            return String.fromCharCode(parseInt(h, 16));
+        });
+    }
+
+    // <x:row> のような名前空間の接頭辞を外す
+    function stripPrefixes(xml) {
+        return xml.replace(/<(\/?)[A-Za-z][A-Za-z0-9]*:/g, "<$1");
+    }
+
+    function getAttr(attrs, name) {
+        var m = new RegExp("(?:^|\\s)" + name + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')").exec(attrs);
+        if (!m) return null;
+        return xmlUnescape(m[1] !== undefined && m[1] !== "" ? m[1] : (m[2] || ""));
+    }
+
+    // <si> や <is> の中の文字列。ふりがな（<rPh>）は除く
+    function richText(inner) {
+        inner = inner.replace(/<rPh\b[\s\S]*?<\/rPh>/g, "");
+        var t = "", re = /<t\b[^>]*>([\s\S]*?)<\/t>/g, m;
+        while ((m = re.exec(inner)) !== null) t += m[1];
+        return xmlUnescape(t);
+    }
+
+    function parseSharedStrings(xml) {
+        var list = [];
+        if (!xml) return list;
+        xml = stripPrefixes(xml);
+        var re = /<si\b[^>]*?(?:\/>|>([\s\S]*?)<\/si>)/g, m;
+        while ((m = re.exec(xml)) !== null) list.push(richText(m[1] || ""));
+        return list;
+    }
+
+    function colIndex(ref) {
+        var m = /^\$?([A-Za-z]+)/.exec(ref), n = 0;
+        if (!m) return -1;
+        var s = m[1].toUpperCase();
+        for (var i = 0; i < s.length; i++) n = n * 26 + (s.charCodeAt(i) - 64);
+        return n - 1;
+    }
+
+    function parseSheet(xml, shared) {
+        xml = stripPrefixes(xml);
+        var rows = [], rre = /<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g, rm, nextRow = 0;
+        while ((rm = rre.exec(xml)) !== null) {
+            var rAttr = getAttr(rm[1], "r");
+            var ri = rAttr ? parseInt(rAttr, 10) - 1 : nextRow;
+            nextRow = ri + 1;
+            var row = [], cre = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g, cm, nextCol = 0;
+            var body = rm[2] || "";
+            while ((cm = cre.exec(body)) !== null) {
+                var ref = getAttr(cm[1], "r");
+                var ci = ref ? colIndex(ref) : nextCol;
+                if (ci < 0) ci = nextCol;
+                nextCol = ci + 1;
+                var t = getAttr(cm[1], "t") || "", inner = cm[2] || "", val = "";
+                if (t === "inlineStr") {
+                    var im = /<is\b[^>]*>([\s\S]*?)<\/is>/.exec(inner);
+                    val = im ? richText(im[1]) : "";
+                } else {
+                    var vm = /<v\b[^>]*>([\s\S]*?)<\/v>/.exec(inner);
+                    var raw = vm ? xmlUnescape(vm[1]) : "";
+                    if (t === "s") { var k = parseInt(raw, 10); val = (k >= 0 && k < shared.length) ? shared[k] : ""; }
+                    else if (t === "b") val = (raw === "1") ? "TRUE" : (raw === "0" ? "FALSE" : raw);
+                    else val = raw;
+                }
+                while (row.length < ci) row.push("");
+                row[ci] = val;
+            }
+            rows[ri] = row;
+        }
+        for (var i = 0; i < rows.length; i++) if (!rows[i]) rows[i] = [];
+        return rows;
+    }
+
+    function listSheets(bin, entries) {
+        var sheets = [];
+        var wb = zipReadText(bin, entries, "xl/workbook.xml");
+        var rels = zipReadText(bin, entries, "xl/_rels/workbook.xml.rels");
+        if (wb && rels) {
+            wb = stripPrefixes(wb);
+            rels = stripPrefixes(rels);
+            var targets = {}, m, re = /<Relationship\b([^>]*?)\/?>/g;
+            while ((m = re.exec(rels)) !== null) targets[getAttr(m[1], "Id")] = getAttr(m[1], "Target");
+            re = /<sheet\b([^>]*?)\/?>/g;
+            while ((m = re.exec(wb)) !== null) {
+                var idm = /\s[A-Za-z0-9]+:id\s*=\s*"([^"]*)"/.exec(m[1]);
+                var target = idm ? targets[idm[1]] : null;
+                if (!target) continue;
+                target = target.replace(/\\/g, "/");
+                var path = (target.charAt(0) === "/") ? target.substr(1) : "xl/" + target.replace(/^\.\//, "");
+                var state = getAttr(m[1], "state") || "visible";
+                if (!entries[path.toLowerCase()]) continue;
+                sheets.push({ name: getAttr(m[1], "name") || path, path: path, hidden: state !== "visible" });
+            }
+        }
+        if (sheets.length === 0 && entries["xl/worksheets/sheet1.xml"]) {
+            sheets.push({ name: "Sheet1", path: "xl/worksheets/sheet1.xml", hidden: false });
+        }
+        return sheets;
+    }
+
+    function readBinaryFile(file) {
+        file.encoding = "BINARY";
+        if (!file.open("r")) {
+            throw new Error("ファイルを開けませんでした。" +
+                (excelSeemsOpen(file) ? "\nExcel で開いたままのようです。Excel を閉じてから再度お試しください。" : ""));
+        }
+        var bin = file.read();
+        file.close();
+        return bin;
+    }
+
+    // chooseSheet(シート一覧) → 選んだシート（表示中のシートが複数あるときだけ呼ぶ）
+    function readXlsx(file, chooseSheet) {
+        var bin = readBinaryFile(file);
+        if (bin.length < 22 || bin.substr(0, 2) !== "PK") {
+            throw new Error("xlsx ファイルとして読み取れませんでした。\n" +
+                "パスワードで保護されたブックは読めません。保護を解除して保存し直してください。");
+        }
+        var entries = zipEntries(bin);
+        var sheets = listSheets(bin, entries), visible = [];
+        for (var i = 0; i < sheets.length; i++) if (!sheets[i].hidden) visible.push(sheets[i]);
+        if (visible.length === 0) visible = sheets;
+        if (visible.length === 0) throw new Error("ブックにシートが見つかりません。");
+
+        var sheet = visible[0];
+        if (visible.length > 1 && chooseSheet) {
+            sheet = chooseSheet(visible);
+            if (!sheet) throw new Error("シートの選択がキャンセルされました。");
+        }
+        var shared = parseSharedStrings(zipReadText(bin, entries, "xl/sharedStrings.xml"));
+        return parseSheet(zipReadText(bin, entries, sheet.path), shared);
+    }
+
+    function chooseSheetDialog(sheets) {
+        var w = new Window("dialog", SCRIPT_NAME + " - シートの選択");
+        w.alignChildren = ["fill", "top"];
+        w.add("statictext", undefined, "このブックにはシートが複数あります。宛名のシートを選んでください。");
+        var names = [];
+        for (var i = 0; i < sheets.length; i++) names.push(sheets[i].name);
+        var dd = w.add("dropdownlist", undefined, names);
+        dd.selection = 0;
+        var g = w.add("group"); g.alignment = "right";
+        g.add("button", undefined, "キャンセル", { name: "cancel" });
+        g.add("button", undefined, "OK", { name: "ok" });
+        if (w.show() !== 1 || !dd.selection) return null;
+        return sheets[dd.selection.index];
+    }
+
+    // Excel が開いているときに作るロックファイル（~$ファイル名）があるか
     function excelSeemsOpen(file) {
         var dir = file.parent.fsName + "/", n = file.name;
         try {
@@ -144,75 +476,6 @@
             if (n.length > 2 && new File(dir + "~$" + n.substr(2)).exists) return true;
         } catch (e) {}
         return false;
-    }
-
-    // InDesign の Excel 読み込みで一時ドキュメントに配置し、セルの文字列を取り出す。
-    // シート名や範囲をスクリプトから決め打ちすると、合わないときに InDesign が
-    // 「ユーザーによってキャンセルされました」で止まるため、
-    // 手動で配置するときと同じ「Microsoft Excel 読み込みオプション」を表示して選んでもらう。
-    function readExcel(file) {
-        var ui = app.scriptPreferences.userInteractionLevel;
-        var p = app.excelImportPreferences;
-        var keys = ["tableFormatting", "decimalPlaces", "useTypographersQuotes", "preserveGraphics"];
-        var saved = {};
-        for (var k = 0; k < keys.length; k++) {
-            try { saved[keys[k]] = p[keys[k]]; } catch (e) {}
-        }
-        var tmp = null;
-        try {
-            // ダイアログの初期値：フォーマットなしテーブル／小数をそのまま／引用符を変換しない
-            setPref(p, "tableFormatting", TableFormattingOptions.EXCEL_UNFORMATTED_TABLE);
-            setPref(p, "decimalPlaces", 9);
-            setPref(p, "useTypographersQuotes", false);
-            setPref(p, "preserveGraphics", false);
-
-            app.scriptPreferences.userInteractionLevel = UserInteractionLevels.INTERACT_WITH_ALL;
-            tmp = app.documents.add(true);
-            var story = tmp.pages[0].textFrames.add({ geometricBounds: [0, 0, 200, 200] }).parentStory;
-            try {
-                story.insertionPoints[0].place(file, true);
-            } catch (e) {
-                if (isUserCancel(e)) {
-                    var why = excelSeemsOpen(file)
-                        ? "\n\nこの Excel ファイルは Excel で開いたままのようです。\nExcel を閉じてから、もう一度実行してください。"
-                        : "\n\n読み込みオプションで［キャンセル］を押した場合はこのメッセージが出ます。\n" +
-                          "そうでない場合は、Excel でファイルを閉じてから再度お試しいただくか、\n" +
-                          "Excel で［名前を付けて保存］→「Unicode テキスト (*.txt)」で保存した\nファイルを選んでください。";
-                    throw new Error("Excel の読み込みが中止されました。" + why);
-                }
-                throw e;
-            }
-            return storyToRows(story);
-        } finally {
-            if (tmp) { try { tmp.close(SaveOptions.NO); } catch (e) {} }
-            for (var key in saved) setPref(p, key, saved[key]);
-            app.scriptPreferences.userInteractionLevel = ui;
-        }
-    }
-
-    // 配置結果（表 または タブ区切りテキスト）を行×列の配列にする
-    function storyToRows(story) {
-        var rows = [], r, c;
-        if (story.tables.length > 0) {
-            var tbl = story.tables[0];
-            var nC = tbl.columns.length;
-            for (r = 0; r < tbl.rows.length; r++) {
-                var cells = tbl.rows[r].cells;
-                var row = [];
-                for (c = 0; c < nC; c++) {
-                    var v = (c < cells.length) ? cells[c].contents : "";
-                    row.push(typeof v === "string" ? v : "");
-                }
-                rows.push(row);
-            }
-            return rows;
-        }
-        // 読み込みオプションで「フォーマットなしのタブ区切りテキスト」を選んだ場合
-        var txt = str(story.contents);
-        if (trimJ(txt) === "") throw new Error("Excel から読み取れたデータが空でした。シートと範囲を確認してください。");
-        var lines = txt.split(/\r\n|\r|\n/);
-        for (r = 0; r < lines.length; r++) rows.push(lines[r].split("\t"));
-        return rows;
     }
 
     function detectEncoding(file) {
@@ -538,10 +801,7 @@
         etFile.characters = 40;
         var btBrowse = gF.add("button", undefined, "参照...");
 
-        p1.add("statictext", undefined,
-            "※ Excel の場合は、このあと InDesign の「Microsoft Excel 読み込みオプション」が出ます。\n" +
-            "    シートを選び、表は「フォーマットなしテーブル」のまま OK を押してください。",
-            { multiline: true });
+        p1.add("statictext", undefined, "※ Excel は .xlsx をそのまま読みます。Excel で編集中の場合は保存してから実行してください。");
 
         var gH = p1.add("group");
         gH.add("statictext", undefined, "見出し行:");
