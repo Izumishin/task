@@ -896,7 +896,8 @@
         return changedAny;
     }
 
-    function generate(doc, tmplPage, tmplFrame, records, cols, opt, log) {
+    function generate(doc, tmplPage, tmplFrame, records, cols, opt, log, where) {
+        where.stage = "準備";
         var styles = {};
         styles[opt.styleZip] = findParagraphStyle(doc, opt.styleZip);
         styles[opt.styleAddr] = findParagraphStyle(doc, opt.styleAddr);
@@ -904,6 +905,7 @@
 
         tmplFrame.label = opt.frameLabel;
 
+        where.stage = "既存ページの削除";
         // 再実行用：テンプレートページ以外を削除
         if (opt.clearPages) {
             for (var d = doc.pages.length - 1; d >= 0; d--) {
@@ -912,16 +914,26 @@
         }
 
         // 先にテンプレートを必要数だけ複製してから、まとめて流し込む
+        // ページ単体ではなく、テンプレートページのスプレッドを最後のスプレッドの後ろへ複製する
+        // （Page.duplicate の基準には Page か Spread しか指定できないため）
+        where.stage = "ページの複製";
+        var tmplSpread = tmplPage.parent;
+        if (tmplSpread.pages.length > 1) {
+            throw new Error("1ページ目が見開き（2ページ1組）になっています。\n" +
+                "［ファイル］→［ドキュメント設定］で「見開きページ」をオフにしてから実行してください。");
+        }
         var pages = [tmplPage];
         for (var i = 1; i < records.length; i++) {
-            pages.push(tmplPage.duplicate(LocationOptions.AT_END, doc));
+            var sp = tmplSpread.duplicate(LocationOptions.AFTER, doc.spreads.lastItem());
+            pages.push(sp.pages[0]);
         }
 
         var stat = { done: 0, shrunk: 0, overflow: 0 };
         for (i = 0; i < records.length; i++) {
             var rec = records[i];
-            var where = "Excel " + rec.rowNo + "行目（" + (i + 1) + "ページ）";
-            var warn = function (msg) { log.push(where + " : " + msg); };
+            var place = "Excel " + rec.rowNo + "行目（" + (i + 1) + "ページ）";
+            where.stage = "流し込み " + place;
+            var warn = function (msg) { log.push(place + " : " + msg); };
 
             var frame = (i === 0) ? tmplFrame : findLabeledFrame(pages[i], opt.frameLabel);
             if (!frame) { warn("宛名フレームが見つかりません"); continue; }
@@ -1157,14 +1169,22 @@
         if (!confirm(msg, false, SCRIPT_NAME)) return;
 
         var log = [];
-        var stat;
+        var stat, where = { stage: "" }, inner = null;
         var t0 = new Date().getTime();
         try {
             app.doScript(function () {
-                stat = generate(doc, tmplPage, tmplFrame, records, cols, opt, log);
+                try {
+                    stat = generate(doc, tmplPage, tmplFrame, records, cols, opt, log, where);
+                } catch (e1) {
+                    // doScript の外では行番号が doScript の行になるため、ここで控えておく
+                    inner = { message: e1.message, line: e1.line, stage: where.stage };
+                    throw e1;
+                }
             }, ScriptLanguage.JAVASCRIPT, undefined, UndoModes.ENTIRE_SCRIPT, SCRIPT_NAME);
         } catch (e) {
-            alert("処理中にエラーが発生しました。\n\n" + e.message + errorWhere(e), SCRIPT_NAME);
+            var shown = inner || e;
+            alert("処理中にエラーが発生しました。\n\n" + shown.message + errorWhere(shown) +
+                  "\n\n途中まで作られたページは、Ctrl+Z（Mac: ⌘+Z）1回で元に戻せます。", SCRIPT_NAME);
             return;
         }
         var sec = Math.round((new Date().getTime() - t0) / 100) / 10;
