@@ -1446,12 +1446,15 @@
     }
 
     // 本物のデータ結合フィールドを、ただの文字 <<名前>> に変える
-    function placeholdersToText(m) {
+    function placeholdersToText(m, note) {
         var out = { text: 0, failed: 0, image: 0 }, list = [], i;
+        if (!note) note = function () {};
         try { list = m.dataMergeTextPlaceholders.everyItem().getElements(); } catch (e) {}
+        note("  フィールド " + list.length + " 個");
         for (i = list.length - 1; i >= 0; i--) {
             var ph = list[i], name = "", a, len;
             try { name = str(ph.field.fieldName); } catch (e) {}
+            note("  <<" + name + ">> を文字に変換…");
             try {
                 a = ph.storyOffset.index; len = ph.length;
                 var st = null;
@@ -1462,6 +1465,7 @@
                 if (name === "") { out.failed++; continue; }
                 r.contents = "<<" + name + ">>";
                 out.text++;
+                note("  　→ 変換しました");
             } catch (e) { out.failed++; }
         }
         try { out.image = m.dataMergeImagePlaceholders.length; } catch (e) {}
@@ -1490,19 +1494,26 @@
         var keyIdx = fieldKeyIndex(fields), m, r, s2, q, pgs;
         note("テンプレートのコピーを作成: " + outFile.fsName);
         doc.saveACopy(outFile);
+        note("コピーを開く（ウィンドウなし）");
         m = openQuiet(outFile, false);
         note("フィールドを文字に変換");
-        res.info = placeholdersToText(m);
+        res.info = placeholdersToText(m, note);
         var nTpl = m.spreads.length;
+        note("保存（テンプレート " + nTpl + " 見開き / " + m.pages.length + " ページ）");
         m.save();
         prog.setMax(recs.length);
         try {
             for (r = 1; r < recs.length; r++) {
                 if (r % 5 === 1) prog.set(r, "差し込んでいます " + (r + 1) + " / " + recs.length + " 件");
+                var detail = (r === 1);      // 最初の1件は手順ごとに記録
+                note((r + 1) + " 件目");
                 for (s2 = 0; s2 < nTpl; s2++) {
+                    if (detail) note("  ページを複製…");
                     var sp = m.spreads.item(s2).duplicate(LocationOptions.AT_END);
                     pgs = sp.pages.everyItem().getElements();
+                    if (detail) note("  　→ 複製しました。置き換え…");
                     for (q = 0; q < pgs.length; q++) substitutePage(pgs[q], recs[r], keyIdx, res, unknownSeen);
+                    if (detail) note("  　→ 置き換えました");
                 }
                 if (chunk > 0 && r % chunk === 0) {
                     m.save();
@@ -1512,6 +1523,7 @@
                 }
             }
             // 最後に、元のページを1件目のデータで置き換える
+            note("1 件目（元のページ）を置き換え");
             for (s2 = 0; s2 < nTpl; s2++) {
                 pgs = m.spreads.item(s2).pages.everyItem().getElements();
                 for (q = 0; q < pgs.length; q++) substitutePage(pgs[q], recs[0], keyIdx, res, unknownSeen);
