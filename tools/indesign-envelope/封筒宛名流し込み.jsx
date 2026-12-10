@@ -188,20 +188,36 @@
     }
 
     // ---- Deflate 展開（RFC 1951）
+    //   InDesign の展開機能が使えないときの予備。符号は表引きで読む（1ビットずつ読むより大幅に速い）
     var LBASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
     var LEXT = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
     var DBASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
     var DEXT = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
     var CLORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+    var FAST_BITS = 9;
 
+    // fast[下位 FAST_BITS ビット] = 記号 * 16 + 符号長。これより長い符号は count / symbol で1ビットずつ読む
     function huffman(lengths, n) {
-        var count = [], symbol = [], offs = [], len, sym;
+        var count = [], symbol = [], offs = [], next = [], fast = [], len, sym, code, rev, c, k, entry;
         for (len = 0; len < 16; len++) count[len] = 0;
         for (sym = 0; sym < n; sym++) count[lengths[sym] || 0]++;
         offs[1] = 0;
         for (len = 1; len < 15; len++) offs[len + 1] = offs[len] + count[len];
         for (sym = 0; sym < n; sym++) if (lengths[sym]) symbol[offs[lengths[sym]]++] = sym;
-        return { count: count, symbol: symbol };
+        code = 0;
+        next[1] = 0;
+        for (len = 2; len < 16; len++) { code = (code + count[len - 1]) << 1; next[len] = code; }
+        for (sym = 0; sym < n; sym++) {
+            len = lengths[sym] || 0;
+            if (!len) continue;
+            code = next[len]++;
+            if (len > FAST_BITS) continue;
+            rev = 0; c = code;
+            for (k = 0; k < len; k++) { rev = (rev << 1) | (c & 1); c >>= 1; }
+            entry = sym * 16 + len;
+            for (k = rev; k < (1 << FAST_BITS); k += (1 << len)) fast[k] = entry;
+        }
+        return { count: count, symbol: symbol, fast: fast };
     }
 
     var FIXED_L = null, FIXED_D = null;
@@ -218,19 +234,30 @@
     }
 
     function inflateRaw(src, pos, end) {
-        var out = [], bitbuf = 0, bitcnt = 0;
-        function bits(need) {
-            while (bitcnt < need) {
-                if (pos >= end) throw new Error("xlsx の圧縮データが途中で切れています。");
+        var out = [], bitbuf = 0, bitcnt = 0, FMASK = (1 << FAST_BITS) - 1;
+        function fill(n) {
+            while (bitcnt < n && pos < end) {
                 bitbuf |= (src.charCodeAt(pos++) & 255) << bitcnt;
                 bitcnt += 8;
             }
-            var v = bitbuf & ((1 << need) - 1);
-            bitbuf >>>= need;
-            bitcnt -= need;
+        }
+        function bits(n) {
+            if (n === 0) return 0;
+            fill(n);
+            if (bitcnt < n) throw new Error("xlsx の圧縮データが途中で切れています。");
+            var v = bitbuf & ((1 << n) - 1);
+            bitbuf >>>= n;
+            bitcnt -= n;
             return v;
         }
         function decode(h) {
+            fill(15);
+            var e = h.fast[bitbuf & FMASK];
+            if (e !== undefined && (e & 15) <= bitcnt) {
+                bitbuf >>>= (e & 15);
+                bitcnt -= (e & 15);
+                return e >> 4;
+            }
             var code = 0, first = 0, index = 0, count;
             for (var len = 1; len < 16; len++) {
                 code |= bits(1);
@@ -242,11 +269,13 @@
             }
             throw new Error("xlsx の圧縮データが壊れています。");
         }
-        var last, type, i, lcode, dcode;
+        var last, type, i, lcode, dcode, sym, L, ds, from;
         do {
             last = bits(1);
             type = bits(2);
             if (type === 0) {
+                // 先読みした分のバイトを戻してから、バイト境界にそろえる
+                pos -= bitcnt >> 3;
                 bitbuf = 0; bitcnt = 0;
                 var slen = u16(src, pos);
                 pos += 4;
@@ -281,15 +310,15 @@
                 throw new Error("xlsx の圧縮データが壊れています。");
             }
             for (;;) {
-                var sym = decode(lcode);
+                sym = decode(lcode);
                 if (sym < 256) { out.push(sym); continue; }
                 if (sym === 256) break;
                 sym -= 257;
                 if (sym >= 29) throw new Error("xlsx の圧縮データが壊れています。");
-                var L = LBASE[sym] + bits(LEXT[sym]);
-                var ds = decode(dcode);
+                L = LBASE[sym] + bits(LEXT[sym]);
+                ds = decode(dcode);
                 if (ds >= 30) throw new Error("xlsx の圧縮データが壊れています。");
-                var from = out.length - (DBASE[ds] + bits(DEXT[ds]));
+                from = out.length - (DBASE[ds] + bits(DEXT[ds]));
                 if (from < 0) throw new Error("xlsx の圧縮データが壊れています。");
                 for (i = 0; i < L; i++) out.push(out[from + i]);
             }
@@ -308,7 +337,7 @@
             else { cp = (c & 0x07) << 18; cp |= (b[i++] & 0x3F) << 12; cp |= (b[i++] & 0x3F) << 6; cp |= b[i++] & 0x3F; }
             if (cp > 0xFFFF) { cp -= 0x10000; chunk.push(0xD800 + (cp >> 10), 0xDC00 + (cp & 0x3FF)); }
             else chunk.push(cp);
-            if (chunk.length >= 256) { parts.push(String.fromCharCode.apply(null, chunk)); chunk = []; }
+            if (chunk.length >= 1024) { parts.push(String.fromCharCode.apply(null, chunk)); chunk = []; }
         }
         if (chunk.length) parts.push(String.fromCharCode.apply(null, chunk));
         return parts.join("");
@@ -405,7 +434,7 @@
         }
     }
 
-    // tag 要素を順に fn(属性文字列, 中身) へ渡す
+    // tag 要素を順に fn(属性文字列, 中身) へ渡す。fn が false を返したら止める
     function eachElement(xml, tag, fn) {
         var close = "</" + tag + ">", pos = 0, i, gt, self, attrs, inner, j;
         while (true) {
@@ -427,13 +456,18 @@
         }
     }
 
-    function firstElementText(xml, tag) {
-        var found = null;
-        eachElement(xml, tag, function (a, inner) { found = inner; return false; });
-        return found;
+    // 最初の tag 要素の中身（なければ null）
+    function elementText(xml, tag) {
+        var i = findTag(xml, tag, 0);
+        if (i < 0) return null;
+        var gt = xml.indexOf(">", i);
+        if (gt < 0 || xml.charAt(gt - 1) === "/") return "";
+        var j = xml.indexOf("</" + tag + ">", gt + 1);
+        return xml.substring(gt + 1, j < 0 ? xml.length : j);
     }
 
     function removeElements(xml, tag) {
+        if (findTag(xml, tag, 0) < 0) return xml;
         var close = "</" + tag + ">", out = [], pos = 0, i, gt, j;
         while (true) {
             i = findTag(xml, tag, pos);
@@ -446,6 +480,26 @@
             pos = (j < 0) ? xml.length : j + close.length;
         }
         return out.join("");
+    }
+
+    // 属性文字列から1つの値だけを取り出す（セルごとに全部を解析するより速い）
+    function attrOf(s, name) {
+        var i = 0, k, j, q, e, b;
+        while ((k = s.indexOf(name, i)) >= 0) {
+            b = (k === 0) ? " " : s.charAt(k - 1);
+            j = k + name.length;
+            while (s.charAt(j) === " ") j++;
+            if ((b === " " || b === "\t" || b === "\r" || b === "\n") && s.charAt(j) === "=") {
+                j++;
+                while (s.charAt(j) === " ") j++;
+                q = s.charAt(j);
+                if (q !== '"' && q !== "'") return null;
+                e = s.indexOf(q, j + 1);
+                return (e > j) ? xmlUnescape(s.substring(j + 1, e)) : null;
+            }
+            i = k + 1;
+        }
+        return null;
     }
 
     // 属性文字列 → { 名前: 値 }
@@ -472,6 +526,10 @@
 
     // <si> や <is> の中の文字列。ふりがな（<rPh>）は除く
     function richText(inner) {
+        if (inner.indexOf("<r") < 0) {
+            var t1 = elementText(inner, "t");
+            return t1 === null ? "" : xmlUnescape(t1);
+        }
         var t = [];
         eachElement(removeElements(inner, "rPh"), "t", function (a, txt) { t.push(txt); });
         return xmlUnescape(t.join(""));
@@ -496,25 +554,32 @@
         return n - 1;
     }
 
-    function parseSheet(xml, shared) {
-        var rows = [], nextRow = 0;
+    // maxRows > 0 なら、その行数ぶんだけ読んで止める（見出しの判定用）。
+    // 書式だけの空セル・空行は読み飛ばし、最後の値のある行で切る
+    // （罫線や数式が下の方まで入っていても重くならないように）
+    function parseSheet(xml, shared, maxRows) {
+        var rows = [], nextRow = 0, last = -1;
+        if (!xml) return rows;
         eachElement(stripPrefixes(xml), "row", function (rAttrs, body) {
-            var ra = parseAttrs(rAttrs);
-            var ri = ra.r ? parseInt(ra.r, 10) - 1 : nextRow;
+            var rr = attrOf(rAttrs, "r");
+            var ri = rr ? parseInt(rr, 10) - 1 : nextRow;
             if (isNaN(ri) || ri < 0) ri = nextRow;
             nextRow = ri + 1;
-            var row = [], nextCol = 0;
+            if (maxRows && ri >= maxRows) return false;
+            if (body === "") return;
+            var row = [], nextCol = 0, any = false;
             eachElement(body, "c", function (cAttrs, inner) {
-                var ca = parseAttrs(cAttrs);
-                var ci = ca.r ? colIndex(ca.r) : nextCol;
+                var ref = attrOf(cAttrs, "r");
+                var ci = ref ? colIndex(ref) : nextCol;
                 if (ci < 0) ci = nextCol;
                 nextCol = ci + 1;
-                var t = ca.t || "", val = "";
+                if (inner === "") return;
+                var t = attrOf(cAttrs, "t") || "", val = "";
                 if (t === "inlineStr") {
-                    var is = firstElementText(inner, "is");
+                    var is = elementText(inner, "is");
                     val = (is === null) ? "" : richText(is);
                 } else {
-                    var v = firstElementText(inner, "v");
+                    var v = elementText(inner, "v");
                     var raw = (v === null) ? "" : xmlUnescape(v);
                     if (t === "s") {
                         var k = parseInt(raw, 10);
@@ -525,19 +590,22 @@
                         val = raw;
                     }
                 }
+                if (val === "") return;
                 while (row.length < ci) row.push("");
                 row[ci] = val;
+                any = true;
             });
-            rows[ri] = row;
+            if (any) { rows[ri] = row; last = ri; }
         });
-        for (var i = 0; i < rows.length; i++) if (!rows[i]) rows[i] = [];
+        rows.length = last + 1;
+        for (var i = 0; i <= last; i++) if (!rows[i]) rows[i] = [];
         return rows;
     }
 
-    function listSheets(bin, entries) {
+    function listSheets(rd) {
         var sheets = [];
-        var wb = zipReadText(bin, entries, "xl/workbook.xml");
-        var rels = zipReadText(bin, entries, "xl/_rels/workbook.xml.rels");
+        var wb = rd.read("xl/workbook.xml");
+        var rels = rd.read("xl/_rels/workbook.xml.rels");
         if (wb && rels) {
             var targets = {};
             eachElement(stripPrefixes(rels), "Relationship", function (a) {
@@ -554,11 +622,11 @@
                 target = target.split("\\").join("/");
                 if (target.substr(0, 2) === "./") target = target.substr(2);
                 var path = (target.charAt(0) === "/") ? target.substr(1) : "xl/" + target;
-                if (!entries[path.toLowerCase()]) return;
+                if (!rd.exists(path)) return;
                 sheets.push({ name: o.name || path, path: path, hidden: (o.state || "visible") !== "visible" });
             });
         }
-        if (sheets.length === 0 && entries["xl/worksheets/sheet1.xml"]) {
+        if (sheets.length === 0 && rd.exists("xl/worksheets/sheet1.xml")) {
             sheets.push({ name: "Sheet1", path: "xl/worksheets/sheet1.xml", hidden: false });
         }
         return sheets;
@@ -575,19 +643,69 @@
         return bin;
     }
 
+    function removeFolder(dir) {
+        try {
+            var items = dir.getFiles();
+            for (var i = 0; i < items.length; i++) {
+                if (items[i] instanceof Folder) removeFolder(items[i]);
+                else items[i].remove();
+            }
+            dir.remove();
+        } catch (e) {}
+    }
+
+    // xlsx（中身は ZIP）を開く → { read(パス), exists(パス), close() }
+    //   まず InDesign 自身の展開機能（app.unpackageUCF）で一時フォルダーに展開して読む（速い）。
+    //   使えなかったときだけ、スクリプト内の展開処理で読む。
+    function openXlsx(file) {
+        var dir = null;
+        try {
+            dir = new Folder(Folder.temp.fsName + "/xlsx_" + new Date().getTime() + "_" + Math.floor(Math.random() * 100000));
+            if (dir.create()) {
+                app.unpackageUCF(file, dir);
+                if (new File(dir.fsName + "/xl/workbook.xml").exists) {
+                    var root = dir.fsName + "/";
+                    return {
+                        native: true,
+                        exists: function (name) { return new File(root + name).exists; },
+                        read: function (name) {
+                            var f = new File(root + name);
+                            if (!f.exists) return null;
+                            f.encoding = "UTF-8";
+                            if (!f.open("r")) return null;
+                            var t = f.read();
+                            f.close();
+                            if (t.charCodeAt(0) === 0xFEFF) t = t.substr(1);
+                            return t;
+                        },
+                        close: function () { removeFolder(dir); }
+                    };
+                }
+            }
+        } catch (e) {}
+        if (dir) removeFolder(dir);
+
+        var bin = readBinaryFile(file);
+        if (bin.length < 22 || bin.substr(0, 2) !== "PK") {
+            throw new Error("xlsx ファイルとして読み取れませんでした。\n" +
+                "パスワードで保護されたブックは読めません。保護を解除して保存し直してください。");
+        }
+        var entries = zipEntries(bin);
+        return {
+            native: false,
+            exists: function (name) { return !!entries[name.toLowerCase()]; },
+            read: function (name) { return zipReadText(bin, entries, name); },
+            close: function () {}
+        };
+    }
+
     // chooseSheet(シート一覧) → 選んだシート（表示中のシートが複数あるときだけ呼ぶ）
     function readXlsx(file, chooseSheet) {
-        var stage = "ファイルの読み込み";
+        var stage = "ファイルの展開", rd = null;
         try {
-            var bin = readBinaryFile(file);
-            if (bin.length < 22 || bin.substr(0, 2) !== "PK") {
-                throw new Error("xlsx ファイルとして読み取れませんでした。\n" +
-                    "パスワードで保護されたブックは読めません。保護を解除して保存し直してください。");
-            }
-            stage = "ZIP の目次";
-            var entries = zipEntries(bin);
+            rd = openXlsx(file);
             stage = "シート一覧";
-            var sheets = listSheets(bin, entries), visible = [];
+            var sheets = listSheets(rd), visible = [];
             for (var i = 0; i < sheets.length; i++) if (!sheets[i].hidden) visible.push(sheets[i]);
             if (visible.length === 0) visible = sheets;
             if (visible.length === 0) throw new Error("ブックにシートが見つかりません。");
@@ -599,12 +717,14 @@
                 if (!sheet) throw new Error("シートの選択がキャンセルされました。");
             }
             stage = "共有文字列";
-            var shared = parseSharedStrings(zipReadText(bin, entries, "xl/sharedStrings.xml"));
+            var shared = parseSharedStrings(rd.read("xl/sharedStrings.xml"));
             stage = "シート「" + sheet.name + "」";
-            return parseSheet(zipReadText(bin, entries, sheet.path), shared);
+            return parseSheet(rd.read(sheet.path), shared, 0);
         } catch (e) {
             if (!e.stage) { try { e.stage = stage; } catch (e2) {} }
             throw e;
+        } finally {
+            if (rd) rd.close();
         }
     }
 

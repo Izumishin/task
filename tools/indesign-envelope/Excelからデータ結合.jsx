@@ -165,20 +165,36 @@
     }
 
     // ---- Deflate 展開（RFC 1951）
+    //   InDesign の展開機能が使えないときの予備。符号は表引きで読む（1ビットずつ読むより大幅に速い）
     var LBASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
     var LEXT = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
     var DBASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
     var DEXT = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
     var CLORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+    var FAST_BITS = 9;
 
+    // fast[下位 FAST_BITS ビット] = 記号 * 16 + 符号長。これより長い符号は count / symbol で1ビットずつ読む
     function huffman(lengths, n) {
-        var count = [], symbol = [], offs = [], len, sym;
+        var count = [], symbol = [], offs = [], next = [], fast = [], len, sym, code, rev, c, k, entry;
         for (len = 0; len < 16; len++) count[len] = 0;
         for (sym = 0; sym < n; sym++) count[lengths[sym] || 0]++;
         offs[1] = 0;
         for (len = 1; len < 15; len++) offs[len + 1] = offs[len] + count[len];
         for (sym = 0; sym < n; sym++) if (lengths[sym]) symbol[offs[lengths[sym]]++] = sym;
-        return { count: count, symbol: symbol };
+        code = 0;
+        next[1] = 0;
+        for (len = 2; len < 16; len++) { code = (code + count[len - 1]) << 1; next[len] = code; }
+        for (sym = 0; sym < n; sym++) {
+            len = lengths[sym] || 0;
+            if (!len) continue;
+            code = next[len]++;
+            if (len > FAST_BITS) continue;
+            rev = 0; c = code;
+            for (k = 0; k < len; k++) { rev = (rev << 1) | (c & 1); c >>= 1; }
+            entry = sym * 16 + len;
+            for (k = rev; k < (1 << FAST_BITS); k += (1 << len)) fast[k] = entry;
+        }
+        return { count: count, symbol: symbol, fast: fast };
     }
 
     var FIXED_L = null, FIXED_D = null;
@@ -195,19 +211,30 @@
     }
 
     function inflateRaw(src, pos, end) {
-        var out = [], bitbuf = 0, bitcnt = 0;
-        function bits(need) {
-            while (bitcnt < need) {
-                if (pos >= end) throw new Error("xlsx の圧縮データが途中で切れています。");
+        var out = [], bitbuf = 0, bitcnt = 0, FMASK = (1 << FAST_BITS) - 1;
+        function fill(n) {
+            while (bitcnt < n && pos < end) {
                 bitbuf |= (src.charCodeAt(pos++) & 255) << bitcnt;
                 bitcnt += 8;
             }
-            var v = bitbuf & ((1 << need) - 1);
-            bitbuf >>>= need;
-            bitcnt -= need;
+        }
+        function bits(n) {
+            if (n === 0) return 0;
+            fill(n);
+            if (bitcnt < n) throw new Error("xlsx の圧縮データが途中で切れています。");
+            var v = bitbuf & ((1 << n) - 1);
+            bitbuf >>>= n;
+            bitcnt -= n;
             return v;
         }
         function decode(h) {
+            fill(15);
+            var e = h.fast[bitbuf & FMASK];
+            if (e !== undefined && (e & 15) <= bitcnt) {
+                bitbuf >>>= (e & 15);
+                bitcnt -= (e & 15);
+                return e >> 4;
+            }
             var code = 0, first = 0, index = 0, count;
             for (var len = 1; len < 16; len++) {
                 code |= bits(1);
@@ -219,11 +246,13 @@
             }
             throw new Error("xlsx の圧縮データが壊れています。");
         }
-        var last, type, i, lcode, dcode;
+        var last, type, i, lcode, dcode, sym, L, ds, from;
         do {
             last = bits(1);
             type = bits(2);
             if (type === 0) {
+                // 先読みした分のバイトを戻してから、バイト境界にそろえる
+                pos -= bitcnt >> 3;
                 bitbuf = 0; bitcnt = 0;
                 var slen = u16(src, pos);
                 pos += 4;
@@ -258,15 +287,15 @@
                 throw new Error("xlsx の圧縮データが壊れています。");
             }
             for (;;) {
-                var sym = decode(lcode);
+                sym = decode(lcode);
                 if (sym < 256) { out.push(sym); continue; }
                 if (sym === 256) break;
                 sym -= 257;
                 if (sym >= 29) throw new Error("xlsx の圧縮データが壊れています。");
-                var L = LBASE[sym] + bits(LEXT[sym]);
-                var ds = decode(dcode);
+                L = LBASE[sym] + bits(LEXT[sym]);
+                ds = decode(dcode);
                 if (ds >= 30) throw new Error("xlsx の圧縮データが壊れています。");
-                var from = out.length - (DBASE[ds] + bits(DEXT[ds]));
+                from = out.length - (DBASE[ds] + bits(DEXT[ds]));
                 if (from < 0) throw new Error("xlsx の圧縮データが壊れています。");
                 for (i = 0; i < L; i++) out.push(out[from + i]);
             }
@@ -285,7 +314,7 @@
             else { cp = (c & 0x07) << 18; cp |= (b[i++] & 0x3F) << 12; cp |= (b[i++] & 0x3F) << 6; cp |= b[i++] & 0x3F; }
             if (cp > 0xFFFF) { cp -= 0x10000; chunk.push(0xD800 + (cp >> 10), 0xDC00 + (cp & 0x3FF)); }
             else chunk.push(cp);
-            if (chunk.length >= 256) { parts.push(String.fromCharCode.apply(null, chunk)); chunk = []; }
+            if (chunk.length >= 1024) { parts.push(String.fromCharCode.apply(null, chunk)); chunk = []; }
         }
         if (chunk.length) parts.push(String.fromCharCode.apply(null, chunk));
         return parts.join("");
@@ -382,7 +411,7 @@
         }
     }
 
-    // tag 要素を順に fn(属性文字列, 中身) へ渡す
+    // tag 要素を順に fn(属性文字列, 中身) へ渡す。fn が false を返したら止める
     function eachElement(xml, tag, fn) {
         var close = "</" + tag + ">", pos = 0, i, gt, self, attrs, inner, j;
         while (true) {
@@ -404,13 +433,18 @@
         }
     }
 
-    function firstElementText(xml, tag) {
-        var found = null;
-        eachElement(xml, tag, function (a, inner) { found = inner; return false; });
-        return found;
+    // 最初の tag 要素の中身（なければ null）
+    function elementText(xml, tag) {
+        var i = findTag(xml, tag, 0);
+        if (i < 0) return null;
+        var gt = xml.indexOf(">", i);
+        if (gt < 0 || xml.charAt(gt - 1) === "/") return "";
+        var j = xml.indexOf("</" + tag + ">", gt + 1);
+        return xml.substring(gt + 1, j < 0 ? xml.length : j);
     }
 
     function removeElements(xml, tag) {
+        if (findTag(xml, tag, 0) < 0) return xml;
         var close = "</" + tag + ">", out = [], pos = 0, i, gt, j;
         while (true) {
             i = findTag(xml, tag, pos);
@@ -423,6 +457,26 @@
             pos = (j < 0) ? xml.length : j + close.length;
         }
         return out.join("");
+    }
+
+    // 属性文字列から1つの値だけを取り出す（セルごとに全部を解析するより速い）
+    function attrOf(s, name) {
+        var i = 0, k, j, q, e, b;
+        while ((k = s.indexOf(name, i)) >= 0) {
+            b = (k === 0) ? " " : s.charAt(k - 1);
+            j = k + name.length;
+            while (s.charAt(j) === " ") j++;
+            if ((b === " " || b === "\t" || b === "\r" || b === "\n") && s.charAt(j) === "=") {
+                j++;
+                while (s.charAt(j) === " ") j++;
+                q = s.charAt(j);
+                if (q !== '"' && q !== "'") return null;
+                e = s.indexOf(q, j + 1);
+                return (e > j) ? xmlUnescape(s.substring(j + 1, e)) : null;
+            }
+            i = k + 1;
+        }
+        return null;
     }
 
     // 属性文字列 → { 名前: 値 }
@@ -449,6 +503,10 @@
 
     // <si> や <is> の中の文字列。ふりがな（<rPh>）は除く
     function richText(inner) {
+        if (inner.indexOf("<r") < 0) {
+            var t1 = elementText(inner, "t");
+            return t1 === null ? "" : xmlUnescape(t1);
+        }
         var t = [];
         eachElement(removeElements(inner, "rPh"), "t", function (a, txt) { t.push(txt); });
         return xmlUnescape(t.join(""));
@@ -473,25 +531,32 @@
         return n - 1;
     }
 
-    function parseSheet(xml, shared) {
-        var rows = [], nextRow = 0;
+    // maxRows > 0 なら、その行数ぶんだけ読んで止める（見出しの判定用）。
+    // 書式だけの空セル・空行は読み飛ばし、最後の値のある行で切る
+    // （罫線や数式が下の方まで入っていても重くならないように）
+    function parseSheet(xml, shared, maxRows) {
+        var rows = [], nextRow = 0, last = -1;
+        if (!xml) return rows;
         eachElement(stripPrefixes(xml), "row", function (rAttrs, body) {
-            var ra = parseAttrs(rAttrs);
-            var ri = ra.r ? parseInt(ra.r, 10) - 1 : nextRow;
+            var rr = attrOf(rAttrs, "r");
+            var ri = rr ? parseInt(rr, 10) - 1 : nextRow;
             if (isNaN(ri) || ri < 0) ri = nextRow;
             nextRow = ri + 1;
-            var row = [], nextCol = 0;
+            if (maxRows && ri >= maxRows) return false;
+            if (body === "") return;
+            var row = [], nextCol = 0, any = false;
             eachElement(body, "c", function (cAttrs, inner) {
-                var ca = parseAttrs(cAttrs);
-                var ci = ca.r ? colIndex(ca.r) : nextCol;
+                var ref = attrOf(cAttrs, "r");
+                var ci = ref ? colIndex(ref) : nextCol;
                 if (ci < 0) ci = nextCol;
                 nextCol = ci + 1;
-                var t = ca.t || "", val = "";
+                if (inner === "") return;
+                var t = attrOf(cAttrs, "t") || "", val = "";
                 if (t === "inlineStr") {
-                    var is = firstElementText(inner, "is");
+                    var is = elementText(inner, "is");
                     val = (is === null) ? "" : richText(is);
                 } else {
-                    var v = firstElementText(inner, "v");
+                    var v = elementText(inner, "v");
                     var raw = (v === null) ? "" : xmlUnescape(v);
                     if (t === "s") {
                         var k = parseInt(raw, 10);
@@ -502,19 +567,22 @@
                         val = raw;
                     }
                 }
+                if (val === "") return;
                 while (row.length < ci) row.push("");
                 row[ci] = val;
+                any = true;
             });
-            rows[ri] = row;
+            if (any) { rows[ri] = row; last = ri; }
         });
-        for (var i = 0; i < rows.length; i++) if (!rows[i]) rows[i] = [];
+        rows.length = last + 1;
+        for (var i = 0; i <= last; i++) if (!rows[i]) rows[i] = [];
         return rows;
     }
 
-    function listSheets(bin, entries) {
+    function listSheets(rd) {
         var sheets = [];
-        var wb = zipReadText(bin, entries, "xl/workbook.xml");
-        var rels = zipReadText(bin, entries, "xl/_rels/workbook.xml.rels");
+        var wb = rd.read("xl/workbook.xml");
+        var rels = rd.read("xl/_rels/workbook.xml.rels");
         if (wb && rels) {
             var targets = {};
             eachElement(stripPrefixes(rels), "Relationship", function (a) {
@@ -531,11 +599,11 @@
                 target = target.split("\\").join("/");
                 if (target.substr(0, 2) === "./") target = target.substr(2);
                 var path = (target.charAt(0) === "/") ? target.substr(1) : "xl/" + target;
-                if (!entries[path.toLowerCase()]) return;
+                if (!rd.exists(path)) return;
                 sheets.push({ name: o.name || path, path: path, hidden: (o.state || "visible") !== "visible" });
             });
         }
-        if (sheets.length === 0 && entries["xl/worksheets/sheet1.xml"]) {
+        if (sheets.length === 0 && rd.exists("xl/worksheets/sheet1.xml")) {
             sheets.push({ name: "Sheet1", path: "xl/worksheets/sheet1.xml", hidden: false });
         }
         return sheets;
@@ -550,6 +618,62 @@
         var bin = file.read();
         file.close();
         return bin;
+    }
+
+    function removeFolder(dir) {
+        try {
+            var items = dir.getFiles();
+            for (var i = 0; i < items.length; i++) {
+                if (items[i] instanceof Folder) removeFolder(items[i]);
+                else items[i].remove();
+            }
+            dir.remove();
+        } catch (e) {}
+    }
+
+    // xlsx（中身は ZIP）を開く → { read(パス), exists(パス), close() }
+    //   まず InDesign 自身の展開機能（app.unpackageUCF）で一時フォルダーに展開して読む（速い）。
+    //   使えなかったときだけ、スクリプト内の展開処理で読む。
+    function openXlsx(file) {
+        var dir = null;
+        try {
+            dir = new Folder(Folder.temp.fsName + "/xlsx_" + new Date().getTime() + "_" + Math.floor(Math.random() * 100000));
+            if (dir.create()) {
+                app.unpackageUCF(file, dir);
+                if (new File(dir.fsName + "/xl/workbook.xml").exists) {
+                    var root = dir.fsName + "/";
+                    return {
+                        native: true,
+                        exists: function (name) { return new File(root + name).exists; },
+                        read: function (name) {
+                            var f = new File(root + name);
+                            if (!f.exists) return null;
+                            f.encoding = "UTF-8";
+                            if (!f.open("r")) return null;
+                            var t = f.read();
+                            f.close();
+                            if (t.charCodeAt(0) === 0xFEFF) t = t.substr(1);
+                            return t;
+                        },
+                        close: function () { removeFolder(dir); }
+                    };
+                }
+            }
+        } catch (e) {}
+        if (dir) removeFolder(dir);
+
+        var bin = readBinaryFile(file);
+        if (bin.length < 22 || bin.substr(0, 2) !== "PK") {
+            throw new Error("xlsx ファイルとして読み取れませんでした。\n" +
+                "パスワードで保護されたブックは読めません。保護を解除して保存し直してください。");
+        }
+        var entries = zipEntries(bin);
+        return {
+            native: false,
+            exists: function (name) { return !!entries[name.toLowerCase()]; },
+            read: function (name) { return zipReadText(bin, entries, name); },
+            close: function () {}
+        };
     }
 
     // Excel が開いているときに作るロックファイル（~$ファイル名）があるか
@@ -628,42 +752,54 @@
     }
 
     // ============================================================
-    // ブックの読み込み（表示中のシートをすべて読む）
+    // ブックの読み込み
+    //   最初は各シートの先頭20行だけを読み（見出しの判定とシートの自動選択用）、
+    //   シート全体は選ばれたときに読む。
     // ============================================================
-    function readBook(file, opt) {
+    function readBook(file, opt, say) {
         var ext = (file.name.match(/\.([^.]+)$/) || ["", ""])[1].toLowerCase();
         if (ext === "xls") throw new Error("古い形式の .xls は読めません。\nExcel で［名前を付けて保存］→「Excel ブック (*.xlsx)」で保存し直してください。");
         if (ext === "csv" || ext === "txt" || ext === "tsv") {
-            return [{ name: file.name, rows: readDelimited(file, ENCODINGS[opt.encoding]) }];
+            var rows = readDelimited(file, ENCODINGS[opt.encoding]);
+            return [{ name: file.name, rows: rows, head: rows.slice(0, 20) }];
         }
         if (ext !== "xlsx" && ext !== "xlsm") throw new Error("対応していないファイル形式です: ." + ext + "\n（.xlsx / .csv / .txt を選んでください）");
 
-        var stage = "ファイルの読み込み";
+        var stage = "ファイルの展開", rd = null;
         try {
-            var bin = readBinaryFile(file);
-            if (bin.length < 22 || bin.substr(0, 2) !== "PK") {
-                throw new Error("xlsx ファイルとして読み取れませんでした。\n" +
-                    "パスワードで保護されたブックは読めません。保護を解除して保存し直してください。");
-            }
-            stage = "ZIP の目次";
-            var entries = zipEntries(bin);
+            say("Excel ファイルを開いています…");
+            rd = openXlsx(file);
             stage = "シート一覧";
-            var sheets = listSheets(bin, entries), visible = [], i;
+            var sheets = listSheets(rd), visible = [], i;
             for (i = 0; i < sheets.length; i++) if (!sheets[i].hidden) visible.push(sheets[i]);
             if (visible.length === 0) visible = sheets;
             if (visible.length === 0) throw new Error("ブックにシートが見つかりません。");
             stage = "共有文字列";
-            var shared = parseSharedStrings(zipReadText(bin, entries, "xl/sharedStrings.xml"));
+            say("文字列を読み込んでいます…");
+            var shared = parseSharedStrings(rd.read("xl/sharedStrings.xml"));
             var out = [];
             for (i = 0; i < visible.length; i++) {
                 stage = "シート「" + visible[i].name + "」";
-                out.push({ name: visible[i].name, rows: parseSheet(zipReadText(bin, entries, visible[i].path), shared) });
+                say("シート「" + visible[i].name + "」を読み込んでいます…");
+                var xml = rd.read(visible[i].path);
+                out.push({ name: visible[i].name, xml: xml, shared: shared, rows: null, head: parseSheet(xml, shared, 20) });
             }
             return out;
         } catch (e) {
             if (!e.stage) { try { e.stage = stage; } catch (e2) {} }
             throw e;
+        } finally {
+            if (rd) rd.close();
         }
+    }
+
+    // シート全体の行（初回だけ読む）
+    function sheetRows(sheet) {
+        if (!sheet.rows) {
+            sheet.rows = parseSheet(sheet.xml, sheet.shared, 0);
+            sheet.xml = null;
+        }
+        return sheet.rows;
     }
 
     // ============================================================
@@ -887,8 +1023,25 @@
         return info;
     }
 
+    // 件数だけを数える（画面の表示用。整形はしないので速い）
+    function countRecords(rows, hIdx, maps) {
+        var cols = [], n = 0, r, k, c;
+        for (k = 0; k < maps.length; k++) {
+            if (maps[k].type === "col") cols.push(maps[k].col);
+            else if (maps[k].type === "comp") for (c = 0; c < maps[k].parts.length; c++) cols.push(maps[k].parts[c].col);
+        }
+        for (r = hIdx + 1; r < rows.length; r++) {
+            if (!rows[r]) continue;
+            for (k = 0; k < cols.length; k++) {
+                if (trimJ(str(rows[r][cols[k]])) !== "") { n++; break; }
+            }
+        }
+        return n;
+    }
+
     // → { recs: [{ rowNo, values[] }], warns: ["12 行目: …"] }
-    function buildRecords(rows, hIdx, fields, maps, opt, header) {
+    //   limit > 0 なら、その件数で止める（プレビュー用）
+    function buildRecords(rows, hIdx, fields, maps, opt, header, limit) {
         var info = fieldInfo(fields, maps, header);
         var recs = [], warns = [], r, k, m, v, z, cells, vals, any, rw;
 
@@ -905,6 +1058,7 @@
         }
 
         for (r = hIdx + 1; r < rows.length; r++) {
+            if (limit && recs.length >= limit) break;
             cells = rows[r] || [];
             if (isBlankRow(cells)) continue;
             vals = []; any = false; rw = [];
@@ -1088,32 +1242,55 @@
         return s.length > 24 ? s.substr(0, 24) + "…" : s;
     }
 
+    // 文字があふれたストーリーだけを調べる（ドキュメント全体を1回の問い合わせで判定するので速い）
+    function overflowingFrames(mdoc) {
+        var stories = [], flags = [], out = [], i, tcs, tf, pg;
+        try {
+            stories = mdoc.stories.everyItem().getElements();
+            if (stories.length === 0) return out;
+            flags = mdoc.stories.everyItem().overflows;
+            if (!(flags instanceof Array)) flags = [flags];
+        } catch (e) {
+            flags = [];
+        }
+        for (i = 0; i < stories.length; i++) {
+            var over = (flags.length === stories.length) ? flags[i] : false;
+            if (flags.length !== stories.length) { try { over = stories[i].overflows; } catch (e) { over = false; } }
+            if (!over) continue;
+            try {
+                tcs = stories[i].textContainers;
+                tf = tcs[tcs.length - 1];
+                if (tf.constructor.name !== "TextFrame") continue;
+                pg = tf.parentPage;
+                if (!pg) continue;                                          // ペーストボード上
+                if (pg.parent.constructor.name === "MasterSpread") continue; // マスターページ
+                out.push({ frame: tf, page: pg.name, pageIndex: pg.documentOffset });
+            } catch (e) {}
+        }
+        out.sort(function (a, b) { return a.pageIndex - b.pageIndex; });
+        return out;
+    }
+
     function fitOverflows(mdoc, opt, log, prog) {
         var st = { fitted: 0, over: 0, overPages: [] };
-        var pages = mdoc.pages.everyItem().getElements();
-        for (var p = 0; p < pages.length; p++) {
-            if (p % 5 === 0) prog.set(p, "あふれのチェック " + (p + 1) + " / " + pages.length + " ページ");
-            var items = pages[p].allPageItems;
-            for (var i = 0; i < items.length; i++) {
-                var tf = items[i], over = false;
-                try {
-                    if (tf.constructor.name !== "TextFrame") continue;
-                    over = tf.overflows;
-                } catch (e) { continue; }
-                if (!over) continue;
-                var label = "p." + pages[p].name + "「" + snippet(tf) + "」";
-                var res = (opt.fitHScale || opt.fitShrink) ? fitFrame(tf, opt) : { ok: false, desc: "自動調整はオフです" };
-                if (res.ok) {
-                    st.fitted++;
-                    log.push(label + " → " + res.desc);
-                } else {
-                    st.over++;
-                    if (indexOfArr(st.overPages, pages[p].name) < 0) st.overPages.push(pages[p].name);
-                    log.push(label + " → 入りきりません（" + res.desc + "）");
-                }
+        prog.set(0, "文字のあふれを調べています…");
+        var list = overflowingFrames(mdoc);
+        prog.setMax(list.length);
+        for (var i = 0; i < list.length; i++) {
+            if (i % 3 === 0) prog.set(i, "あふれた枠を調整しています " + (i + 1) + " / " + list.length);
+            var tf = list[i].frame, pname = list[i].page;
+            var label = "p." + pname + "「" + snippet(tf) + "」";
+            var res = (opt.fitHScale || opt.fitShrink) ? fitFrame(tf, opt) : { ok: false, desc: "自動調整はオフです" };
+            if (res.ok) {
+                st.fitted++;
+                log.push(label + " → " + res.desc);
+            } else {
+                st.over++;
+                if (indexOfArr(st.overPages, pname) < 0) st.overPages.push(pname);
+                log.push(label + " → 入りきりません（" + res.desc + "）");
             }
         }
-        prog.set(pages.length, "");
+        prog.set(list.length, "");
         return st;
     }
 
@@ -1135,6 +1312,10 @@
             set: function (v, t) {
                 if (!w) return;
                 try { pb.value = v; if (t) txt.text = t; w.update(); } catch (e) {}
+            },
+            setMax: function (m) {
+                if (!w) return;
+                try { pb.maxvalue = Math.max(1, m); } catch (e) {}
             },
             close: function () { if (w) { try { w.close(); } catch (e) {} } }
         };
@@ -1161,12 +1342,13 @@
 
     function mainDialog(tmpl, sheets, dataFile, opt) {
         var fields = tmpl.names, i, k;
-        var st = { sheet: 0, hIdx: 0, header: [], recIdx: 0, built: { recs: [], warns: [] }, busy: false };
+        var st = { sheet: 0, hIdx: 0, header: [], recIdx: 0, count: 0, built: { recs: [], warns: [] }, busy: false };
+        var PREVIEW = 200;      // プレビューで整形して見せる件数（全件の整形は実行時に行う）
 
         // 既定のシート：フィールドといちばんよく合うもの
         var hdr = [], bestSheet = 0, bestScore = -1;
         for (i = 0; i < sheets.length; i++) {
-            var g0 = guessHeaderRow(sheets[i].rows, fields);
+            var g0 = guessHeaderRow(sheets[i].head, fields);
             hdr.push(g0.row);
             if (g0.score > bestScore) { bestScore = g0.score; bestSheet = i; }
         }
@@ -1306,8 +1488,7 @@
 
         function show() {
             var b = st.built, n = b.recs.length;
-            stCount.text = "データ: " + n + " 件" +
-                (b.warns.length ? "　／　要確認: " + b.warns.length + " 件（結合後にログに書き出します）" : "");
+            stCount.text = "データ: " + st.count + " 件";
             if (n === 0) {
                 etPrev.text = "（データがありません。シートと見出し行を確認してください）";
                 stNav.text = "";
@@ -1320,19 +1501,21 @@
                 lines.push("<<" + fields[j] + ">>  " + (rec.values[j] === "" ? "（空）" : rec.values[j]));
             }
             etPrev.text = lines.join("\n");
-            stNav.text = (st.recIdx + 1) + " / " + n + " 件目（" + rec.rowNo + " 行目）";
+            stNav.text = (st.recIdx + 1) + " / " + st.count + " 件目（" + rec.rowNo + " 行目）";
         }
 
         function rebuild() {
             if (st.busy) return;
-            st.built = buildRecords(sheets[st.sheet].rows, st.hIdx, fields, currentMaps(), curOpt(), st.header);
+            var rows = sheetRows(sheets[st.sheet]), maps = currentMaps();
+            st.count = countRecords(rows, st.hIdx, maps);
+            st.built = buildRecords(rows, st.hIdx, fields, maps, curOpt(), st.header, PREVIEW);
             show();
         }
 
         function setHeaderRow(idx) {
             st.hIdx = idx;
             etH.text = String(idx + 1);
-            st.header = sheets[st.sheet].rows[idx] || [];
+            st.header = sheetRows(sheets[st.sheet])[idx] || [];
             st.recIdx = 0;
             fillChoices();
             rebuild();
@@ -1360,7 +1543,7 @@
         btNext.onClick = function () { st.recIdx++; show(); };
         btOk.onClick = function () {
             rebuild();
-            if (st.built.recs.length === 0) {
+            if (st.count === 0) {
                 alert("データが0件です。シートと見出し行を確認してください。", SCRIPT_NAME);
                 return;
             }
@@ -1368,7 +1551,7 @@
         };
 
         if (w.show() !== 1) return null;
-        return { sheet: st.sheet, hIdx: st.hIdx, header: st.header, maps: currentMaps(), opt: curOpt(), built: st.built };
+        return { sheet: st.sheet, hIdx: st.hIdx, header: st.header, maps: currentMaps(), opt: curOpt() };
     }
 
     // ============================================================
@@ -1411,13 +1594,15 @@
         var dataFile = pickDataFile();
         if (!dataFile) return;
 
-        var sheets;
+        var sheets, rp = progressWindow(SCRIPT_NAME, 1);
         try {
-            sheets = readBook(dataFile, DEFAULTS);
+            sheets = readBook(dataFile, DEFAULTS, function (t) { rp.set(0, t); });
         } catch (e) {
+            rp.close();
             alert("データを読み込めませんでした。\n\n" + e.message + errorWhere(e), SCRIPT_NAME);
             return;
         }
+        rp.close();
 
         var opt0 = {}, key;
         for (key in DEFAULTS) opt0[key] = DEFAULTS[key];
@@ -1425,8 +1610,16 @@
 
         var res = mainDialog(tmpl, sheets, dataFile, opt0);
         if (!res) return;
-        var opt = res.opt, sheet = sheets[res.sheet], recs = res.built.recs;
+        var opt = res.opt, sheet = sheets[res.sheet];
         var t0 = new Date().getTime();
+
+        // 全件を整形
+        var bp = progressWindow(SCRIPT_NAME, 1);
+        bp.set(0, "データを整形しています…");
+        var built = buildRecords(sheetRows(sheet), res.hIdx, tmpl.names, res.maps, opt, res.header, 0);
+        bp.close();
+        var recs = built.recs;
+        if (recs.length === 0) { alert("データが0件です。", SCRIPT_NAME); return; }
 
         // データ結合用ファイルを Excel と同じフォルダに書き出す
         var base = dataFile.name.replace(/\.[^.]+$/, "");
@@ -1491,8 +1684,8 @@
             "件数         : " + recs.length, "",
             "[フィールドの対応]"];
         for (var k = 0; k < tmpl.names.length; k++) lines.push("<<" + tmpl.names[k] + ">> ← " + mapLabel(res.maps[k], res.header));
-        lines.push("", "[要確認のデータ] " + res.built.warns.length + " 件");
-        lines = lines.concat(res.built.warns);
+        lines.push("", "[要確認のデータ] " + built.warns.length + " 件");
+        lines = lines.concat(built.warns);
         lines.push("", "[文字があふれた枠] 自動調整 " + fit.fitted + " 枠 / 入りきらない " + fit.over + " 枠");
         lines = lines.concat(fitLog);
         var logFile = writeTextFile(new File(mergeFile.parent.fsName + "/" + stem + "_データ結合ログ.txt"), lines);
@@ -1504,9 +1697,9 @@
             msg += "入りきらない枠 : " + fit.over + " 枠（ページ " +
                    fit.overPages.slice(0, 15).join(", ") + (fit.overPages.length > 15 ? " ほか" : "") + "）\n";
         }
-        msg += "要確認のデータ : " + res.built.warns.length + " 件\n";
-        if (res.built.warns.length) {
-            msg += "\n" + res.built.warns.slice(0, 8).join("\n") + (res.built.warns.length > 8 ? "\n…ほか " + (res.built.warns.length - 8) + " 件" : "") + "\n";
+        msg += "要確認のデータ : " + built.warns.length + " 件\n";
+        if (built.warns.length) {
+            msg += "\n" + built.warns.slice(0, 8).join("\n") + (built.warns.length > 8 ? "\n…ほか " + (built.warns.length - 8) + " 件" : "") + "\n";
         }
         if (fitErr) msg += "\n※ あふれの調整中にエラーが発生しました: " + fitErr.message + errorWhere(fitErr) + "\n";
         if (logFile) msg += "\nログ: " + logFile.fsName;
