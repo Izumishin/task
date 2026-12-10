@@ -1,0 +1,1520 @@
+﻿/*
+ * Excelからデータ結合.jsx
+ *
+ * データ結合用に作られたテンプレート（<<郵便番号>> <<住所>> <<名前>> などの
+ * フィールドが、郵便番号枠・住所・氏名など別々のテキストフレームに入っているもの）に、
+ * Excel（.xlsx）や CSV のデータを InDesign 本来の「データ結合」で流し込みます。
+ *
+ *   ・Excel のシートを直接読むので、CSV 経由で番地が日付に化ける問題は起きません
+ *   ・テンプレートのフィールドと Excel の列を見出しから自動で対応づけ、画面で確認・変更できます
+ *   ・全角英数字の半角化、ハイフンの統一、郵便番号の形式をそろえてから結合します
+ *   ・都道府県名＋住所1行目＋住所2行目＋住所3行目 を1つの <<住所>> にまとめることもできます
+ *   ・結合後、文字があふれた枠だけ、長体 → 文字サイズの順で自動調整します
+ *
+ * 使い方
+ *   1. データ結合のテンプレート（.indd）を開く
+ *   2. スクリプトパネルからこのスクリプトをダブルクリック
+ *   3. Excel を選び、シートと対応を確認して［データ結合を実行］
+ *   → 結合結果は新しいドキュメントとして作られます（テンプレートは残ります）
+ *
+ * 封筒のように、1つの枠に〒・住所・氏名をまとめて入れるテンプレートは
+ * 「封筒宛名流し込み.jsx」を使ってください。
+ */
+
+#target indesign
+
+(function () {
+
+    var SCRIPT_NAME = "Excel からデータ結合";
+    var LABEL_KEY = "ExcelDataMerge_lastFile";
+
+    // ============================================================
+    // 既定値（ダイアログの初期値になります）
+    // ============================================================
+    var DEFAULTS = {
+        toHankaku: true,         // 全角英数字 → 半角
+        unifyHyphen: true,       // 住所・郵便番号のハイフン類（－ ― ‐ 数字間の ー）→ 半角 -
+        zipFormat: -1,           // 郵便番号 -1:自動 0:ハイフンなし7桁 1:123-4567 2:元のまま
+        fitHScale: true,         // あふれた枠に長体をかける
+        minHScale: 80,           //   最小 %
+        fitShrink: true,         // それでも入らなければ文字サイズを下げる
+        minPoint: 6,             //   最小 pt
+        encoding: 0              // CSV/TXT の文字コード 0:自動
+    };
+
+    var ENCODINGS = ["auto", "UTF-8", "Shift_JIS", "UTF-16"];
+    var ZIP_FORMATS = ["ハイフンなし 7桁（はがきの〒枠用）", "123-4567（ハイフンあり）", "元のまま（半角にするだけ）"];
+    var ZEN_SPACE = String.fromCharCode(0x3000);
+
+    // ============================================================
+    // 汎用
+    // ============================================================
+    function str(v) {
+        if (v === null || v === undefined) return "";
+        return String(v);
+    }
+
+    function trimJ(s) {
+        return s.replace(/^[\s\u3000\uFEFF]+/, "").replace(/[\s\u3000]+$/, "");
+    }
+
+    function indexOfArr(arr, v) {
+        for (var i = 0; i < arr.length; i++) if (arr[i] === v) return i;
+        return -1;
+    }
+
+    function isBlankRow(row) {
+        for (var i = 0; i < row.length; i++) if (trimJ(str(row[i])) !== "") return false;
+        return true;
+    }
+
+    function setPref(obj, key, val) {
+        try { obj[key] = val; } catch (e) { /* 未対応のバージョンでは無視 */ }
+    }
+
+    // ============================================================
+    // 文字列の整形
+    // ============================================================
+    function toHankakuAlnum(s) {
+        return s.replace(/[\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A]/g, function (m) {
+            return String.fromCharCode(m.charCodeAt(0) - 0xFEE0);
+        });
+    }
+
+    // ハイフンに見える文字を半角ハイフンに統一する。
+    // 長音符「ー」は数字・英字に挟まれているときだけ変換し、「コーポ」などのカタカナ語は残す。
+    function isAlnum(c) {
+        return (c >= "0" && c <= "9") || (c >= "A" && c <= "Z") || (c >= "a" && c <= "z");
+    }
+
+    function unifyHyphens(s) {
+        s = s.replace(/[\uFF0D\u2015\u2010\u2011\u2012\u2013\u2014\u2212\uFE63]/g, "-");
+        if (s.indexOf("\u30FC") < 0 && s.indexOf("\uFF70") < 0) return s;
+        var out = [], c;
+        for (var i = 0; i < s.length; i++) {
+            c = s.charAt(i);
+            if ((c === "\u30FC" || c === "\uFF70") && i > 0 && i < s.length - 1 &&
+                isAlnum(s.charAt(i - 1)) && isAlnum(s.charAt(i + 1))) c = "-";
+            out.push(c);
+        }
+        return out.join("");
+    }
+
+    function normalizeText(v, opt, isAddress) {
+        var s = str(v).replace(/[\r\n\t]+/g, " ");
+        if (opt.toHankaku) s = toHankakuAlnum(s);
+        if (opt.unifyHyphen && isAddress) s = unifyHyphens(s);
+        s = trimJ(s);
+        s = s.replace(/\u3000{2,}/g, "　").replace(/ {2,}/g, " ");
+        return s;
+    }
+
+    // 郵便番号を NNN-NNNN に整える。7桁にならないものは元の文字列のまま返して警告対象にする
+    function formatZip(v) {
+        var s = trimJ(toHankakuAlnum(str(v)));
+        s = trimJ(s.replace(/^\u3012/, ""));
+        if (s === "") return { text: "", ok: true };
+        var d = s.replace(/[^0-9]/g, "");
+        if (d.length === 7) return { text: d.substr(0, 3) + "-" + d.substr(3), ok: true };
+        return { text: s, ok: false };
+    }
+
+
+    // ============================================================
+    // .xlsx の直接読み込み
+    //   .xlsx は ZIP で圧縮された XML の集まりなので、ZIP を展開して
+    //   シートの XML から文字列を取り出す。InDesign の Excel 読み込み機能や
+    //   Excel 本体は使わないため、読み込みオプションも一時ドキュメントも出ない。
+    // ============================================================
+    function u16(s, p) { return (s.charCodeAt(p) & 255) | ((s.charCodeAt(p + 1) & 255) << 8); }
+    function u32(s, p) { return u16(s, p) + u16(s, p + 2) * 65536; }
+
+    function zipEntries(bin) {
+        var n = bin.length, eocd = -1, stop = Math.max(0, n - 65557), i;
+        for (i = n - 22; i >= stop; i--) {
+            if (bin.charCodeAt(i) === 0x50 && bin.charCodeAt(i + 1) === 0x4B &&
+                bin.charCodeAt(i + 2) === 0x05 && bin.charCodeAt(i + 3) === 0x06) { eocd = i; break; }
+        }
+        if (eocd < 0) throw new Error("xlsx ファイルとして読み取れませんでした。\nファイルが壊れているか、パスワードで保護されている可能性があります。");
+        var count = u16(bin, eocd + 10), p = u32(bin, eocd + 16), out = {};
+        for (var e = 0; e < count; e++) {
+            if (u32(bin, p) !== 0x02014B50) throw new Error("xlsx ファイルの目次が壊れています。");
+            var nlen = u16(bin, p + 28), xlen = u16(bin, p + 30), clen = u16(bin, p + 32);
+            var name = bin.substr(p + 46, nlen);
+            out[name.toLowerCase()] = { method: u16(bin, p + 10), csize: u32(bin, p + 20), loff: u32(bin, p + 42) };
+            p += 46 + nlen + xlen + clen;
+        }
+        return out;
+    }
+
+    function zipReadText(bin, entries, name) {
+        var en = entries[name.toLowerCase()];
+        if (!en) return null;
+        var lo = en.loff;
+        if (u32(bin, lo) !== 0x04034B50) throw new Error("xlsx ファイルの中身が壊れています: " + name);
+        var start = lo + 30 + u16(bin, lo + 26) + u16(bin, lo + 28), bytes, i;
+        if (en.method === 0) {
+            bytes = [];
+            for (i = 0; i < en.csize; i++) bytes.push(bin.charCodeAt(start + i) & 255);
+        } else if (en.method === 8) {
+            bytes = inflateRaw(bin, start, start + en.csize);
+        } else {
+            throw new Error("対応していない圧縮形式です（" + en.method + "）: " + name);
+        }
+        return utf8Decode(bytes);
+    }
+
+    // ---- Deflate 展開（RFC 1951）
+    var LBASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+    var LEXT = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+    var DBASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
+    var DEXT = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+    var CLORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+
+    function huffman(lengths, n) {
+        var count = [], symbol = [], offs = [], len, sym;
+        for (len = 0; len < 16; len++) count[len] = 0;
+        for (sym = 0; sym < n; sym++) count[lengths[sym] || 0]++;
+        offs[1] = 0;
+        for (len = 1; len < 15; len++) offs[len + 1] = offs[len] + count[len];
+        for (sym = 0; sym < n; sym++) if (lengths[sym]) symbol[offs[lengths[sym]]++] = sym;
+        return { count: count, symbol: symbol };
+    }
+
+    var FIXED_L = null, FIXED_D = null;
+    function fixedTables() {
+        if (FIXED_L) return;
+        var l = [], d = [], i;
+        for (i = 0; i < 144; i++) l[i] = 8;
+        for (; i < 256; i++) l[i] = 9;
+        for (; i < 280; i++) l[i] = 7;
+        for (; i < 288; i++) l[i] = 8;
+        for (i = 0; i < 30; i++) d[i] = 5;
+        FIXED_L = huffman(l, 288);
+        FIXED_D = huffman(d, 30);
+    }
+
+    function inflateRaw(src, pos, end) {
+        var out = [], bitbuf = 0, bitcnt = 0;
+        function bits(need) {
+            while (bitcnt < need) {
+                if (pos >= end) throw new Error("xlsx の圧縮データが途中で切れています。");
+                bitbuf |= (src.charCodeAt(pos++) & 255) << bitcnt;
+                bitcnt += 8;
+            }
+            var v = bitbuf & ((1 << need) - 1);
+            bitbuf >>>= need;
+            bitcnt -= need;
+            return v;
+        }
+        function decode(h) {
+            var code = 0, first = 0, index = 0, count;
+            for (var len = 1; len < 16; len++) {
+                code |= bits(1);
+                count = h.count[len];
+                if (code - count < first) return h.symbol[index + (code - first)];
+                index += count;
+                first = (first + count) << 1;
+                code <<= 1;
+            }
+            throw new Error("xlsx の圧縮データが壊れています。");
+        }
+        var last, type, i, lcode, dcode;
+        do {
+            last = bits(1);
+            type = bits(2);
+            if (type === 0) {
+                bitbuf = 0; bitcnt = 0;
+                var slen = u16(src, pos);
+                pos += 4;
+                for (i = 0; i < slen; i++) out.push(src.charCodeAt(pos++) & 255);
+                continue;
+            }
+            if (type === 1) {
+                fixedTables();
+                lcode = FIXED_L; dcode = FIXED_D;
+            } else if (type === 2) {
+                var nlen = bits(5) + 257, ndist = bits(5) + 1, ncode = bits(4) + 4;
+                var lens = [];
+                for (i = 0; i < 19; i++) lens[i] = 0;
+                for (i = 0; i < ncode; i++) lens[CLORDER[i]] = bits(3);
+                var clcode = huffman(lens, 19);
+                var all = [], idx = 0;
+                while (idx < nlen + ndist) {
+                    var c = decode(clcode);
+                    if (c < 16) { all[idx++] = c; continue; }
+                    var val = 0, rep;
+                    if (c === 16) {
+                        if (idx === 0) throw new Error("xlsx の圧縮データが壊れています。");
+                        val = all[idx - 1];
+                        rep = 3 + bits(2);
+                    } else if (c === 17) rep = 3 + bits(3);
+                    else rep = 11 + bits(7);
+                    while (rep-- > 0) all[idx++] = val;
+                }
+                lcode = huffman(all.slice(0, nlen), nlen);
+                dcode = huffman(all.slice(nlen, nlen + ndist), ndist);
+            } else {
+                throw new Error("xlsx の圧縮データが壊れています。");
+            }
+            for (;;) {
+                var sym = decode(lcode);
+                if (sym < 256) { out.push(sym); continue; }
+                if (sym === 256) break;
+                sym -= 257;
+                if (sym >= 29) throw new Error("xlsx の圧縮データが壊れています。");
+                var L = LBASE[sym] + bits(LEXT[sym]);
+                var ds = decode(dcode);
+                if (ds >= 30) throw new Error("xlsx の圧縮データが壊れています。");
+                var from = out.length - (DBASE[ds] + bits(DEXT[ds]));
+                if (from < 0) throw new Error("xlsx の圧縮データが壊れています。");
+                for (i = 0; i < L; i++) out.push(out[from + i]);
+            }
+        } while (!last);
+        return out;
+    }
+
+    function utf8Decode(b) {
+        var parts = [], chunk = [], i = 0, n = b.length, c, cp;
+        if (n >= 3 && b[0] === 0xEF && b[1] === 0xBB && b[2] === 0xBF) i = 3;
+        while (i < n) {
+            c = b[i++];
+            if (c < 0x80) cp = c;
+            else if (c < 0xE0) cp = ((c & 0x1F) << 6) | (b[i++] & 0x3F);
+            else if (c < 0xF0) { cp = (c & 0x0F) << 12; cp |= (b[i++] & 0x3F) << 6; cp |= b[i++] & 0x3F; }
+            else { cp = (c & 0x07) << 18; cp |= (b[i++] & 0x3F) << 12; cp |= (b[i++] & 0x3F) << 6; cp |= b[i++] & 0x3F; }
+            if (cp > 0xFFFF) { cp -= 0x10000; chunk.push(0xD800 + (cp >> 10), 0xDC00 + (cp & 0x3FF)); }
+            else chunk.push(cp);
+            if (chunk.length >= 256) { parts.push(String.fromCharCode.apply(null, chunk)); chunk = []; }
+        }
+        if (chunk.length) parts.push(String.fromCharCode.apply(null, chunk));
+        return parts.join("");
+    }
+
+    // ---- XML（シート・共有文字列）の読み取り
+    //   InDesign の ExtendScript は正規表現の対応範囲が狭いため、
+    //   ここでは正規表現を使わず indexOf と substring だけで読む。
+    function charFromCode(cp) {
+        if (cp > 0xFFFF) { cp -= 0x10000; return String.fromCharCode(0xD800 + (cp >> 10), 0xDC00 + (cp & 0x3FF)); }
+        return String.fromCharCode(cp);
+    }
+
+    function isHex4(h) {
+        if (h.length !== 4) return false;
+        for (var i = 0; i < 4; i++) if ("0123456789abcdefABCDEF".indexOf(h.charAt(i)) < 0) return false;
+        return true;
+    }
+
+    // &amp; などの実体参照と、Excel 独自の _x000D_ 形式を元の文字に戻す
+    function xmlUnescape(s) {
+        if (s.indexOf("&") < 0 && s.indexOf("_x") < 0) return s;
+        var out = [], i = 0, n = s.length, ch;
+        while (i < n) {
+            ch = s.charAt(i);
+            if (ch === "&") {
+                var semi = s.indexOf(";", i);
+                if (semi > i && semi - i <= 10) {
+                    var ent = s.substring(i + 1, semi), rep = null;
+                    if (ent === "lt") rep = "<";
+                    else if (ent === "gt") rep = ">";
+                    else if (ent === "amp") rep = "&";
+                    else if (ent === "quot") rep = '"';
+                    else if (ent === "apos") rep = "'";
+                    else if (ent.charAt(0) === "#") {
+                        var x = ent.charAt(1) === "x" || ent.charAt(1) === "X";
+                        var code = x ? parseInt(ent.substr(2), 16) : parseInt(ent.substr(1), 10);
+                        if (!isNaN(code)) rep = charFromCode(code);
+                    }
+                    if (rep !== null) { out.push(rep); i = semi + 1; continue; }
+                }
+            } else if (ch === "_" && s.charAt(i + 1) === "x" && s.charAt(i + 6) === "_" && isHex4(s.substr(i + 2, 4))) {
+                out.push(String.fromCharCode(parseInt(s.substr(i + 2, 4), 16)));
+                i += 7;
+                continue;
+            }
+            out.push(ch);
+            i++;
+        }
+        return out.join("");
+    }
+
+    function isNameChar(c) {
+        return (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || (c >= "0" && c <= "9") ||
+               c === "_" || c === "-" || c === ".";
+    }
+
+    function isTagEnd(c) {
+        return c === ">" || c === "/" || c === " " || c === "\t" || c === "\r" || c === "\n";
+    }
+
+    // <x:row> のような名前空間の接頭辞を外す（付いていない普通の xlsx はそのまま返す）
+    function stripPrefixes(xml) {
+        var n = xml.length, pos = 0, lt, k, j, out = [];
+        // 先頭の要素に接頭辞がなければ何もしない
+        lt = xml.indexOf("<");
+        while (lt >= 0 && (xml.charAt(lt + 1) === "?" || xml.charAt(lt + 1) === "!")) lt = xml.indexOf("<", lt + 1);
+        if (lt < 0) return xml;
+        j = lt + 1;
+        while (j < n && isNameChar(xml.charAt(j))) j++;
+        if (xml.charAt(j) !== ":") return xml;
+
+        while (pos < n) {
+            lt = xml.indexOf("<", pos);
+            if (lt < 0) { out.push(xml.substring(pos)); break; }
+            out.push(xml.substring(pos, lt + 1));
+            k = lt + 1;
+            if (xml.charAt(k) === "/") { out.push("/"); k++; }
+            j = k;
+            while (j < n && isNameChar(xml.charAt(j))) j++;
+            pos = (j > k && xml.charAt(j) === ":") ? j + 1 : k;
+        }
+        return out.join("");
+    }
+
+    // tag 要素の開始位置を探す（<t を探して <table に当たらないよう、名前の直後を確認）
+    function findTag(xml, tag, from) {
+        var open = "<" + tag, i = from;
+        while (true) {
+            i = xml.indexOf(open, i);
+            if (i < 0) return -1;
+            if (isTagEnd(xml.charAt(i + open.length))) return i;
+            i += open.length;
+        }
+    }
+
+    // tag 要素を順に fn(属性文字列, 中身) へ渡す
+    function eachElement(xml, tag, fn) {
+        var close = "</" + tag + ">", pos = 0, i, gt, self, attrs, inner, j;
+        while (true) {
+            i = findTag(xml, tag, pos);
+            if (i < 0) return;
+            gt = xml.indexOf(">", i);
+            if (gt < 0) return;
+            self = xml.charAt(gt - 1) === "/";
+            attrs = xml.substring(i + tag.length + 1, self ? gt - 1 : gt);
+            inner = "";
+            pos = gt + 1;
+            if (!self) {
+                j = xml.indexOf(close, pos);
+                if (j < 0) j = xml.length;
+                inner = xml.substring(pos, j);
+                pos = j + close.length;
+            }
+            if (fn(attrs, inner) === false) return;
+        }
+    }
+
+    function firstElementText(xml, tag) {
+        var found = null;
+        eachElement(xml, tag, function (a, inner) { found = inner; return false; });
+        return found;
+    }
+
+    function removeElements(xml, tag) {
+        var close = "</" + tag + ">", out = [], pos = 0, i, gt, j;
+        while (true) {
+            i = findTag(xml, tag, pos);
+            if (i < 0) { out.push(xml.substring(pos)); break; }
+            out.push(xml.substring(pos, i));
+            gt = xml.indexOf(">", i);
+            if (gt < 0) break;
+            if (xml.charAt(gt - 1) === "/") { pos = gt + 1; continue; }
+            j = xml.indexOf(close, gt);
+            pos = (j < 0) ? xml.length : j + close.length;
+        }
+        return out.join("");
+    }
+
+    // 属性文字列 → { 名前: 値 }
+    function parseAttrs(s) {
+        var o = {}, i = 0, n = s.length, st, name, q, e, WS = " \t\r\n";
+        while (i < n) {
+            while (i < n && (WS + "/").indexOf(s.charAt(i)) >= 0) i++;
+            st = i;
+            while (i < n && s.charAt(i) !== "=" && WS.indexOf(s.charAt(i)) < 0) i++;
+            name = s.substring(st, i);
+            while (i < n && WS.indexOf(s.charAt(i)) >= 0) i++;
+            if (s.charAt(i) !== "=") { if (name === "") break; continue; }
+            i++;
+            while (i < n && WS.indexOf(s.charAt(i)) >= 0) i++;
+            q = s.charAt(i);
+            if (q !== '"' && q !== "'") break;
+            e = s.indexOf(q, i + 1);
+            if (e < 0) break;
+            o[name] = xmlUnescape(s.substring(i + 1, e));
+            i = e + 1;
+        }
+        return o;
+    }
+
+    // <si> や <is> の中の文字列。ふりがな（<rPh>）は除く
+    function richText(inner) {
+        var t = [];
+        eachElement(removeElements(inner, "rPh"), "t", function (a, txt) { t.push(txt); });
+        return xmlUnescape(t.join(""));
+    }
+
+    function parseSharedStrings(xml) {
+        var list = [];
+        if (!xml) return list;
+        eachElement(stripPrefixes(xml), "si", function (a, inner) { list.push(richText(inner)); });
+        return list;
+    }
+
+    // "AB12" → 27（0 始まりの列番号）
+    function colIndex(ref) {
+        var n = 0, i = (ref.charAt(0) === "$") ? 1 : 0, c;
+        for (; i < ref.length; i++) {
+            c = ref.charCodeAt(i);
+            if (c >= 97 && c <= 122) c -= 32;
+            if (c < 65 || c > 90) break;
+            n = n * 26 + (c - 64);
+        }
+        return n - 1;
+    }
+
+    function parseSheet(xml, shared) {
+        var rows = [], nextRow = 0;
+        eachElement(stripPrefixes(xml), "row", function (rAttrs, body) {
+            var ra = parseAttrs(rAttrs);
+            var ri = ra.r ? parseInt(ra.r, 10) - 1 : nextRow;
+            if (isNaN(ri) || ri < 0) ri = nextRow;
+            nextRow = ri + 1;
+            var row = [], nextCol = 0;
+            eachElement(body, "c", function (cAttrs, inner) {
+                var ca = parseAttrs(cAttrs);
+                var ci = ca.r ? colIndex(ca.r) : nextCol;
+                if (ci < 0) ci = nextCol;
+                nextCol = ci + 1;
+                var t = ca.t || "", val = "";
+                if (t === "inlineStr") {
+                    var is = firstElementText(inner, "is");
+                    val = (is === null) ? "" : richText(is);
+                } else {
+                    var v = firstElementText(inner, "v");
+                    var raw = (v === null) ? "" : xmlUnescape(v);
+                    if (t === "s") {
+                        var k = parseInt(raw, 10);
+                        val = (k >= 0 && k < shared.length) ? shared[k] : "";
+                    } else if (t === "b") {
+                        val = (raw === "1") ? "TRUE" : (raw === "0" ? "FALSE" : raw);
+                    } else {
+                        val = raw;
+                    }
+                }
+                while (row.length < ci) row.push("");
+                row[ci] = val;
+            });
+            rows[ri] = row;
+        });
+        for (var i = 0; i < rows.length; i++) if (!rows[i]) rows[i] = [];
+        return rows;
+    }
+
+    function listSheets(bin, entries) {
+        var sheets = [];
+        var wb = zipReadText(bin, entries, "xl/workbook.xml");
+        var rels = zipReadText(bin, entries, "xl/_rels/workbook.xml.rels");
+        if (wb && rels) {
+            var targets = {};
+            eachElement(stripPrefixes(rels), "Relationship", function (a) {
+                var o = parseAttrs(a);
+                if (o.Id) targets[o.Id] = o.Target;
+            });
+            eachElement(stripPrefixes(wb), "sheet", function (a) {
+                var o = parseAttrs(a), rid = null, key;
+                for (key in o) {
+                    if (key.length > 3 && key.substr(key.length - 3) === ":id") { rid = o[key]; break; }
+                }
+                var target = rid ? targets[rid] : null;
+                if (!target) return;
+                target = target.split("\\").join("/");
+                if (target.substr(0, 2) === "./") target = target.substr(2);
+                var path = (target.charAt(0) === "/") ? target.substr(1) : "xl/" + target;
+                if (!entries[path.toLowerCase()]) return;
+                sheets.push({ name: o.name || path, path: path, hidden: (o.state || "visible") !== "visible" });
+            });
+        }
+        if (sheets.length === 0 && entries["xl/worksheets/sheet1.xml"]) {
+            sheets.push({ name: "Sheet1", path: "xl/worksheets/sheet1.xml", hidden: false });
+        }
+        return sheets;
+    }
+
+    function readBinaryFile(file) {
+        file.encoding = "BINARY";
+        if (!file.open("r")) {
+            throw new Error("ファイルを開けませんでした。" +
+                (excelSeemsOpen(file) ? "\nExcel で開いたままのようです。Excel を閉じてから再度お試しください。" : ""));
+        }
+        var bin = file.read();
+        file.close();
+        return bin;
+    }
+
+    // Excel が開いているときに作るロックファイル（~$ファイル名）があるか
+    function excelSeemsOpen(file) {
+        var dir = file.parent.fsName + "/", n = file.name;
+        try {
+            if (new File(dir + "~$" + n).exists) return true;
+            if (n.length > 2 && new File(dir + "~$" + n.substr(2)).exists) return true;
+        } catch (e) {}
+        return false;
+    }
+
+    function detectEncoding(file) {
+        file.encoding = "BINARY";
+        file.open("r");
+        var h = file.read(3);
+        file.close();
+        var b0 = h.charCodeAt(0), b1 = h.charCodeAt(1), b2 = h.charCodeAt(2);
+        if ((b0 === 0xFF && b1 === 0xFE) || (b0 === 0xFE && b1 === 0xFF)) return "UTF-16";
+        if (b0 === 0xEF && b1 === 0xBB && b2 === 0xBF) return "UTF-8";
+        // BOM なし：UTF-8 として読んで文字化け記号（U+FFFD）が出なければ UTF-8
+        file.encoding = "UTF-8";
+        file.open("r");
+        var t = file.read();
+        file.close();
+        return (t.indexOf("�") < 0) ? "UTF-8" : "Shift_JIS";
+    }
+
+    function readDelimited(file, enc) {
+        if (enc === "auto") enc = detectEncoding(file);
+        file.encoding = enc;
+        file.open("r");
+        var txt = file.read();
+        file.close();
+        if (txt.charCodeAt(0) === 0xFEFF) txt = txt.substr(1);
+        var first = txt.split(/\r\n|\r|\n/)[0] || "";
+        var tabs = first.split("\t").length, commas = first.split(",").length;
+        return parseDelimited(txt, tabs >= commas ? "\t" : ",");
+    }
+
+    function parseDelimited(txt, d) {
+        var rows = [], row = [], cur = "", inQ = false, i = 0, n = txt.length, ch;
+        while (i < n) {
+            ch = txt.charAt(i);
+            if (inQ) {
+                if (ch === '"') {
+                    if (txt.charAt(i + 1) === '"') { cur += '"'; i += 2; continue; }
+                    inQ = false; i++; continue;
+                }
+                cur += ch; i++; continue;
+            }
+            if (ch === '"' && cur === "") { inQ = true; i++; continue; }
+            if (ch === d) { row.push(cur); cur = ""; i++; continue; }
+            if (ch === "\r" || ch === "\n") {
+                if (ch === "\r" && txt.charAt(i + 1) === "\n") i++;
+                row.push(cur); rows.push(row); row = []; cur = ""; i++; continue;
+            }
+            cur += ch; i++;
+        }
+        if (cur !== "" || row.length) { row.push(cur); rows.push(row); }
+        return rows;
+    }
+
+
+    // 見出しの正規化（半角化・空白除去）
+    function normHeader(h) {
+        return toHankakuAlnum(trimJ(str(h))).replace(/[\s\u3000]/g, "");
+    }
+
+    // エラーがスクリプトの何行目で起きたか（問い合わせ用）
+    function errorWhere(e) {
+        var w = [];
+        if (e && e.stage) w.push("処理: " + e.stage);
+        if (e && e.line) w.push("スクリプト " + e.line + " 行目");
+        return w.length ? "\n\n（" + w.join(" / ") + "）" : "";
+    }
+
+    // ============================================================
+    // ブックの読み込み（表示中のシートをすべて読む）
+    // ============================================================
+    function readBook(file, opt) {
+        var ext = (file.name.match(/\.([^.]+)$/) || ["", ""])[1].toLowerCase();
+        if (ext === "xls") throw new Error("古い形式の .xls は読めません。\nExcel で［名前を付けて保存］→「Excel ブック (*.xlsx)」で保存し直してください。");
+        if (ext === "csv" || ext === "txt" || ext === "tsv") {
+            return [{ name: file.name, rows: readDelimited(file, ENCODINGS[opt.encoding]) }];
+        }
+        if (ext !== "xlsx" && ext !== "xlsm") throw new Error("対応していないファイル形式です: ." + ext + "\n（.xlsx / .csv / .txt を選んでください）");
+
+        var stage = "ファイルの読み込み";
+        try {
+            var bin = readBinaryFile(file);
+            if (bin.length < 22 || bin.substr(0, 2) !== "PK") {
+                throw new Error("xlsx ファイルとして読み取れませんでした。\n" +
+                    "パスワードで保護されたブックは読めません。保護を解除して保存し直してください。");
+            }
+            stage = "ZIP の目次";
+            var entries = zipEntries(bin);
+            stage = "シート一覧";
+            var sheets = listSheets(bin, entries), visible = [], i;
+            for (i = 0; i < sheets.length; i++) if (!sheets[i].hidden) visible.push(sheets[i]);
+            if (visible.length === 0) visible = sheets;
+            if (visible.length === 0) throw new Error("ブックにシートが見つかりません。");
+            stage = "共有文字列";
+            var shared = parseSharedStrings(zipReadText(bin, entries, "xl/sharedStrings.xml"));
+            var out = [];
+            for (i = 0; i < visible.length; i++) {
+                stage = "シート「" + visible[i].name + "」";
+                out.push({ name: visible[i].name, rows: parseSheet(zipReadText(bin, entries, visible[i].path), shared) });
+            }
+            return out;
+        } catch (e) {
+            if (!e.stage) { try { e.stage = stage; } catch (e2) {} }
+            throw e;
+        }
+    }
+
+    // ============================================================
+    // テンプレートのフィールド
+    // ============================================================
+    // 文字列中の <<名前>> を順に取り出す
+    function scanPlaceholders(s) {
+        var out = [], p = 0, a, b, name;
+        while ((a = s.indexOf("<<", p)) >= 0) {
+            b = s.indexOf(">>", a + 2);
+            if (b < 0) break;
+            name = s.substring(a + 2, b);
+            if (name !== "" && name.length <= 64 && name.indexOf("<") < 0 && name.indexOf("\r") < 0 && name.indexOf("\n") < 0) out.push(name);
+            p = b + 2;
+        }
+        return out;
+    }
+
+    // { names: [フィールド名...], alone: { "k"+名前: そのフィールドだけの枠がある } }
+    function templateFields(doc) {
+        var names = [], seen = {}, alone = {}, i, k;
+        function add(n) {
+            n = str(n);
+            if (n === "" || seen["k" + n]) return;
+            seen["k" + n] = true;
+            names.push(n);
+        }
+        // 文中に置かれた順に並べたいので、まずストーリーの文字から探す
+        var stories = [];
+        try { stories = doc.stories.everyItem().getElements(); } catch (e) {}
+        for (i = 0; i < stories.length; i++) {
+            var c = "";
+            try { c = str(stories[i].contents); } catch (e) { continue; }
+            var found = scanPlaceholders(c);
+            for (k = 0; k < found.length; k++) add(found[k]);
+            if (found.length === 1 && trimJ(c) === "<<" + found[0] + ">>") alone["k" + found[0]] = true;
+        }
+        // データ結合のプレースホルダーとして登録されているもの
+        try {
+            var phs = doc.dataMergeTextPlaceholders.everyItem().getElements();
+            for (i = 0; i < phs.length; i++) {
+                var fn = "";
+                try { fn = phs[i].field.fieldName; } catch (e) { continue; }
+                add(fn);
+                try {
+                    var st = phs[i].parent, len = phs[i].length;
+                    if (st && len && st.characters.length <= len + 1) alone["k" + fn] = true;
+                } catch (e) {}
+            }
+        } catch (e) {}
+        return { names: names, alone: alone };
+    }
+
+    // ============================================================
+    // 見出しの意味（役割）を読み取る
+    // ============================================================
+    // 保証人・保護者側の列か（"g"）、本人側か（""）
+    function headerSide(h) {
+        return /\u4FDD\u8A3C\u4EBA|\u4FDD\u8B77\u8005|\u7236\u6BCD/.test(h) ? "g" : "";
+    }
+
+    function headerRole(h) {
+        if (h === "") return "";
+        if (/\u7D50\u5408|\u9023\u7D50/.test(h)) return "combined";
+        if (/\u30AB\u30CA|\u304B\u306A|\u30D5\u30EA\u30AC\u30CA|\u3075\u308A\u304C\u306A|\uFF8C\uFF98\uFF76\uFF9E\uFF85|\uFF76\uFF85/.test(h)) return "kana";
+        if (/\u90F5\u4FBF|\u3012|ZIP|[Zz]ip/.test(h)) return "zip";
+        if (/\u90FD\u9053\u5E9C\u770C/.test(h)) return "pref";
+        var m = h.match(/(\u4F4F\u6240|\u6240\u5728\u5730)[^0-9]*([0-9])/);
+        if (m) return "addr" + m[2];
+        if (/\u4F4F\u6240|\u6240\u5728\u5730/.test(h)) return "addr";
+        if (/\u656C\u79F0/.test(h)) return "honor";
+        if (/\u6C0F\u540D|\u540D\u524D|\u672C\u4EBA|\u5B9B\u540D|\u5B66\u751F\u540D|[Nn]ame|NAME/.test(h)) return "name";
+        return "";
+    }
+
+    function isAddrPart(r) {
+        return r === "pref" || r === "addr" || (r.length === 5 && r.substr(0, 4) === "addr");
+    }
+
+    function isAddressRole(r) {
+        return isAddrPart(r) || r === "combined";
+    }
+
+    // フィールド名と見出しの近さ（正規化済みの文字列どうし）
+    function matchScore(f, h) {
+        if (f === "" || h === "") return 0;
+        if (f === h) return 100;
+        var sideAdj = (headerSide(f) === headerSide(h)) ? 20 : -40;
+        var fr = headerRole(f), s = 0;
+        if (fr !== "" && fr === headerRole(h)) s = 50 + sideAdj;
+        if (f.length >= 2 && h.length >= 2 && (f.indexOf(h) >= 0 || h.indexOf(f) >= 0)) s = Math.max(s, 30 + sideAdj);
+        return s > 0 ? s : 0;
+    }
+
+    function roleOrder(r) {
+        if (r === "pref") return 0;
+        if (r === "addr") return 1;
+        return 1 + parseInt(r.substr(4), 10);
+    }
+
+    // 住所を組み立てる部品（都道府県・住所1〜）を見出しから探す
+    function compositeParts(header, side) {
+        var same = [], any = [], seen = {}, seenAny = {}, j, h, r, o, hasAddr = false;
+        for (j = 0; j < header.length; j++) {
+            h = normHeader(header[j]);
+            r = headerRole(h);
+            if (!isAddrPart(r)) continue;
+            o = { col: j, role: r, order: roleOrder(r) };
+            if (!seenAny[r]) { seenAny[r] = true; any.push(o); }
+            if (headerSide(h) === side && !seen[r]) { seen[r] = true; same.push(o); }
+        }
+        var list = same.length ? same : any;
+        for (j = 0; j < list.length; j++) if (list[j].role !== "pref") hasAddr = true;
+        if (!hasAddr) return [];
+        list.sort(function (a, b) { return a.order - b.order; });
+        // 番号のいちばん大きい住所（建物名の行）は全角スペースを空けて後ろに付ける
+        var maxN = 0;
+        for (j = 0; j < list.length; j++) if (list[j].order - 1 > maxN) maxN = list[j].order - 1;
+        for (j = 0; j < list.length; j++) list[j].tail = (maxN >= 2 && list[j].order - 1 === maxN);
+        return list;
+    }
+
+    function partsLabel(header, parts) {
+        var s = "";
+        for (var i = 0; i < parts.length; i++) {
+            var n = trimJ(str(header[parts[i].col]));
+            if (i === 0) s = n;
+            else s += parts[i].tail ? "＋空白＋" + n : "＋" + n;
+        }
+        return s;
+    }
+
+    function composeAddress(cells, parts, opt) {
+        var pref = "", main = "", tail = [], i, v;
+        for (i = 0; i < parts.length; i++) {
+            v = normalizeText(cells[parts[i].col], opt, true);
+            if (v === "") continue;
+            if (parts[i].role === "pref") pref = v;
+            else if (parts[i].tail) tail.push(v);
+            else main += v;
+        }
+        // 住所1行目が都道府県名から始まっていれば、都道府県名を重ねない
+        if (pref !== "" && main.indexOf(pref) !== 0) main = pref + main;
+        if (tail.length) main = (main === "") ? tail.join(ZEN_SPACE) : main + ZEN_SPACE + tail.join(ZEN_SPACE);
+        return main;
+    }
+
+    // 1つのフィールドに合う列を推測する → { type: "col"|"comp"|"blank", col, parts, score }
+    function guessField(field, header) {
+        var f = normHeader(field), best = -1, bs = 0, j, sc;
+        for (j = 0; j < header.length; j++) {
+            sc = matchScore(f, normHeader(header[j]));
+            if (sc > bs) { bs = sc; best = j; }
+        }
+        if (headerRole(f) === "addr" && !(bs >= 50 && headerRole(normHeader(header[best])) === "addr")) {
+            // <<住所>> 1つに対して、Excel 側が 都道府県／住所1／住所2… に分かれている
+            var parts = compositeParts(header, headerSide(f));
+            if (parts.length) return { type: "comp", parts: parts, score: 60 };
+        }
+        if (best >= 0) return { type: "col", col: best, score: bs };
+        return { type: "blank", score: 0 };
+    }
+
+    function guessHeaderRow(rows, fields) {
+        var best = -1, bs = -1, lim = Math.min(rows.length, 20), r, k, sc;
+        for (r = 0; r < lim; r++) {
+            if (!rows[r] || isBlankRow(rows[r])) continue;
+            sc = 0;
+            for (k = 0; k < fields.length; k++) sc += guessField(fields[k], rows[r]).score;
+            if (sc > bs) { bs = sc; best = r; }
+        }
+        return { row: best < 0 ? 0 : best, score: bs < 0 ? 0 : bs };
+    }
+
+    function colName(j) {
+        var s = "", n = j + 1, m;
+        while (n > 0) {
+            m = (n - 1) % 26;
+            s = String.fromCharCode(65 + m) + s;
+            n = Math.floor((n - 1) / 26);
+        }
+        return s;
+    }
+
+    function mapLabel(m, header) {
+        if (m.type === "col") return colName(m.col) + "列「" + trimJ(str(header[m.col])) + "」";
+        if (m.type === "comp") return "【住所を組み立て】" + partsLabel(header, m.parts);
+        return "（空欄）";
+    }
+
+    // ============================================================
+    // 値の整形
+    // ============================================================
+    // fmt 0:ハイフンなし7桁 1:123-4567 2:元のまま
+    function zipText(v, fmt) {
+        var s = trimJ(toHankakuAlnum(str(v)).replace(/[\r\n\t]+/g, ""));
+        var body = trimJ(s.replace(/^\u3012/, ""));
+        if (body === "") return { text: "", ok: true, padded: false };
+        var d = body.replace(/[^0-9]/g, ""), padded = false;
+        // 数値として入力されたセルは先頭の 0 が落ちる（北海道 060-0001 → 600001）
+        if (/^[0-9]{6}$/.test(body)) { d = "0" + d; padded = true; }
+        if (d.length !== 7) return { text: unifyHyphens(s), ok: false, padded: false };
+        if (fmt === 0) return { text: d, ok: true, padded: padded };
+        if (fmt === 1) return { text: d.substr(0, 3) + "-" + d.substr(3), ok: true, padded: padded };
+        return { text: padded ? d : unifyHyphens(s), ok: true, padded: padded };
+    }
+
+    function fieldInfo(fields, maps, header) {
+        var info = [], k, fn, fr, hr;
+        for (k = 0; k < fields.length; k++) {
+            fn = normHeader(fields[k]);
+            fr = headerRole(fn);
+            hr = (maps[k].type === "col") ? headerRole(normHeader(header[maps[k].col])) : "";
+            info.push({
+                role: (maps[k].type === "comp") ? "addr" : (fr || hr),
+                side: headerSide(fn),
+                zip: maps[k].type === "col" && (fr === "zip" || hr === "zip"),
+                addr: maps[k].type === "comp" || isAddressRole(fr) || isAddressRole(hr)
+            });
+        }
+        return info;
+    }
+
+    // → { recs: [{ rowNo, values[] }], warns: ["12 行目: …"] }
+    function buildRecords(rows, hIdx, fields, maps, opt, header) {
+        var info = fieldInfo(fields, maps, header);
+        var recs = [], warns = [], r, k, m, v, z, cells, vals, any, rw;
+
+        // テンプレート側で 都道府県 と 住所1 が別フィールドのとき、重なりを外す組
+        var pairs = [];
+        for (k = 0; k < fields.length; k++) {
+            if (info[k].role !== "pref") continue;
+            for (m = 0; m < fields.length; m++) {
+                if ((info[m].role === "addr1" || info[m].role === "addr") && info[m].side === info[k].side && maps[m].type === "col") {
+                    pairs.push([k, m]);
+                    break;
+                }
+            }
+        }
+
+        for (r = hIdx + 1; r < rows.length; r++) {
+            cells = rows[r] || [];
+            if (isBlankRow(cells)) continue;
+            vals = []; any = false; rw = [];
+            for (k = 0; k < fields.length; k++) {
+                m = maps[k]; v = "";
+                if (m.type === "col") {
+                    if (info[k].zip) {
+                        z = zipText(cells[m.col], opt.zipFormat);
+                        v = z.text;
+                        if (!z.ok) rw.push("郵便番号「" + v + "」が7桁ではありません");
+                        else if (z.padded) rw.push("郵便番号の先頭に 0 を補いました（" + v + "）");
+                    } else {
+                        v = normalizeText(cells[m.col], opt, info[k].addr);
+                    }
+                } else if (m.type === "comp") {
+                    v = composeAddress(cells, m.parts, opt);
+                }
+                if (v.indexOf('"') >= 0) {
+                    v = v.split('"').join("＂");
+                    rw.push("「" + fields[k] + "」の半角 \" を全角にしました");
+                }
+                vals.push(v);
+                if (v !== "") any = true;
+            }
+            if (!any) continue;     // 対応づけた列がすべて空の行は飛ばす
+
+            for (k = 0; k < pairs.length; k++) {
+                var p = vals[pairs[k][0]], a = vals[pairs[k][1]];
+                if (p !== "" && a.indexOf(p) === 0) {
+                    vals[pairs[k][0]] = "";
+                    rw.push("住所が都道府県名から始まっているため、<<" + fields[pairs[k][0]] + ">> を空にしました");
+                }
+            }
+            for (k = 0; k < fields.length; k++) {
+                if (vals[k] !== "") continue;
+                if (info[k].role === "name") rw.push("<<" + fields[k] + ">> が空です");
+                else if (info[k].role === "addr" || info[k].role === "addr1" || info[k].zip) rw.push("<<" + fields[k] + ">> が空です");
+            }
+            recs.push({ rowNo: r + 1, values: vals });
+            for (k = 0; k < rw.length; k++) warns.push((r + 1) + " 行目: " + rw[k]);
+        }
+        return { recs: recs, warns: warns };
+    }
+
+    // 郵便番号だけが入った枠（はがきの〒枠）があればハイフンなしを既定にする
+    function autoZipFormat(tmpl) {
+        for (var i = 0; i < tmpl.names.length; i++) {
+            if (headerRole(normHeader(tmpl.names[i])) === "zip" && tmpl.alone["k" + tmpl.names[i]]) return 0;
+        }
+        return 1;
+    }
+
+    // ============================================================
+    // データ結合用ファイル（UTF-16 タブ区切り）
+    // ============================================================
+    function encodeUTF16LE(s) {
+        var out = [], chunk = [], i, c;
+        for (i = 0; i < s.length; i++) {
+            c = s.charCodeAt(i);
+            chunk.push(String.fromCharCode(c & 255, (c >> 8) & 255));
+            if (chunk.length >= 4096) { out.push(chunk.join("")); chunk = []; }
+        }
+        out.push(chunk.join(""));
+        return out.join("");
+    }
+
+    function mergeFileText(fields, recs) {
+        var lines = [fields.join("\t")];
+        for (var r = 0; r < recs.length; r++) lines.push(recs[r].values.join("\t"));
+        return lines.join("\r\n") + "\r\n";
+    }
+
+    function writeMergeFile(file, fields, recs) {
+        file.encoding = "BINARY";
+        file.lineFeed = "Unix";     // 自前で CR LF を書くので変換させない
+        if (!file.open("w")) throw new Error("書き込めませんでした: " + file.fsName);
+        file.write(String.fromCharCode(0xFF, 0xFE) + encodeUTF16LE(mergeFileText(fields, recs)));
+        file.close();
+    }
+
+    function safeFileName(s) {
+        return str(s).replace(/[\\\/:*?"<>|]/g, "_");
+    }
+
+    // ============================================================
+    // データ結合の実行
+    // ============================================================
+    function runMerge(doc, file, where) {
+        var before = {}, i;
+        for (i = 0; i < app.documents.length; i++) before["k" + app.documents[i].name] = true;
+
+        var dmp = doc.dataMergeProperties;
+        where.stage = "データソースの選択";
+        dmp.selectDataSource(file);
+
+        where.stage = "データ結合の設定";
+        var pr = dmp.dataMergePreferences;
+        try { setPref(pr, "recordSelection", RecordSelection.ALL_RECORDS); } catch (e) {}
+        try { setPref(pr, "recordsPerPage", RecordsPerPage.SINGLE_RECORD); } catch (e) {}
+        setPref(pr, "removeBlankLines", true);
+
+        where.stage = "データ結合の実行";
+        var res = dmp.mergeRecords();
+        try { if (res && res.constructor.name === "Document" && res.isValid) return res; } catch (e) {}
+        for (i = 0; i < app.documents.length; i++) {
+            if (!before["k" + app.documents[i].name]) return app.documents[i];
+        }
+        return null;
+    }
+
+    // ============================================================
+    // あふれた枠の調整
+    // ============================================================
+    function round1(v) { return Math.round(v * 10) / 10; }
+
+    function fitFrame(tf, opt) {
+        var story = tf.parentStory;
+        if (story.textContainers.length > 1) return { ok: false, desc: "スレッドでつながった枠のため調整していません" };
+
+        var ranges = story.textStyleRanges.everyItem().getElements();
+        var segs = [], maxSize = 0, i, r, lead, autoLead = null;
+        try { autoLead = Leading.AUTO; } catch (e) {}
+        for (i = 0; i < ranges.length; i++) {
+            r = ranges[i];
+            lead = null;
+            try { lead = r.leading; } catch (e) {}
+            if (lead === autoLead || typeof lead !== "number") lead = null;
+            segs.push({
+                a: r.characters.firstItem().index,
+                b: r.characters.lastItem().index,
+                size: r.pointSize, hs: r.horizontalScale, lead: lead
+            });
+            if (r.pointSize > maxSize) maxSize = r.pointSize;
+        }
+
+        function apply(h, s) {
+            for (var k = 0; k < segs.length; k++) {
+                var g = segs[k], t = story.characters.itemByRange(g.a, g.b);
+                t.horizontalScale = (h === 1) ? g.hs : round1(g.hs * h);
+                t.pointSize = (s === 1) ? g.size : round1(g.size * s);
+                if (g.lead !== null) t.leading = (s === 1) ? g.lead : round1(g.lead * s);
+            }
+            return !tf.overflows;
+        }
+        // lo は入る、hi は入らない。入るなかでいちばん大きい値を探す
+        function search(lo, hi, test, eps) {
+            var mid;
+            while (hi - lo > eps) {
+                mid = (lo + hi) / 2;
+                if (test(mid)) lo = mid; else hi = mid;
+            }
+            return lo;
+        }
+
+        var h = 1, s;
+        if (opt.fitHScale && opt.minHScale < 100) {
+            var hmin = opt.minHScale / 100;
+            if (apply(hmin, 1)) {
+                h = search(hmin, 1, function (x) { return apply(x, 1); }, 0.005);
+                apply(h, 1);
+                return { ok: true, desc: "長体 " + round1(h * 100) + "%" };
+            }
+            h = hmin;
+        }
+        if (opt.fitShrink && maxSize > opt.minPoint) {
+            var smin = opt.minPoint / maxSize;
+            if (apply(h, smin)) {
+                s = search(smin, 1, function (x) { return apply(h, x); }, 0.1 / maxSize);
+                apply(h, s);
+                return { ok: true, desc: (h < 1 ? "長体 " + round1(h * 100) + "%、" : "") + "文字サイズ " + round1(maxSize * s) + "pt" };
+            }
+        }
+        if (h !== 1 || opt.fitShrink) apply(1, 1);     // 入らないときは元に戻して、手で直してもらう
+        return { ok: false, desc: (opt.fitHScale || opt.fitShrink) ? "最小の設定でも入りません" : "自動調整はオフです" };
+    }
+
+    function snippet(tf) {
+        var s = "";
+        try { s = str(tf.parentStory.contents); } catch (e) {}
+        s = s.replace(/[\r\n]+/g, " ");
+        return s.length > 24 ? s.substr(0, 24) + "…" : s;
+    }
+
+    function fitOverflows(mdoc, opt, log, prog) {
+        var st = { fitted: 0, over: 0, overPages: [] };
+        var pages = mdoc.pages.everyItem().getElements();
+        for (var p = 0; p < pages.length; p++) {
+            if (p % 5 === 0) prog.set(p, "あふれのチェック " + (p + 1) + " / " + pages.length + " ページ");
+            var items = pages[p].allPageItems;
+            for (var i = 0; i < items.length; i++) {
+                var tf = items[i], over = false;
+                try {
+                    if (tf.constructor.name !== "TextFrame") continue;
+                    over = tf.overflows;
+                } catch (e) { continue; }
+                if (!over) continue;
+                var label = "p." + pages[p].name + "「" + snippet(tf) + "」";
+                var res = (opt.fitHScale || opt.fitShrink) ? fitFrame(tf, opt) : { ok: false, desc: "自動調整はオフです" };
+                if (res.ok) {
+                    st.fitted++;
+                    log.push(label + " → " + res.desc);
+                } else {
+                    st.over++;
+                    if (indexOfArr(st.overPages, pages[p].name) < 0) st.overPages.push(pages[p].name);
+                    log.push(label + " → 入りきりません（" + res.desc + "）");
+                }
+            }
+        }
+        prog.set(pages.length, "");
+        return st;
+    }
+
+    // ============================================================
+    // 画面
+    // ============================================================
+    function progressWindow(title, max) {
+        var w = null, pb, txt;
+        try {
+            w = new Window("palette", title);
+            w.alignChildren = ["fill", "top"];
+            txt = w.add("statictext", undefined, "");
+            txt.characters = 40;
+            pb = w.add("progressbar", undefined, 0, Math.max(1, max));
+            pb.preferredSize.width = 340;
+            w.show();
+        } catch (e) { w = null; }
+        return {
+            set: function (v, t) {
+                if (!w) return;
+                try { pb.value = v; if (t) txt.text = t; w.update(); } catch (e) {}
+            },
+            close: function () { if (w) { try { w.close(); } catch (e) {} } }
+        };
+    }
+
+    function pickDataFile() {
+        var prompt = "差し込むデータ（Excel / CSV）を選択";
+        var filter = (File.fs === "Windows")
+            ? "Excel / CSV:*.xlsx;*.xlsm;*.csv;*.txt;*.tsv,すべてのファイル:*.*"
+            : function (f) { return (f instanceof Folder) || /\.(xlsx|xlsm|csv|txt|tsv)$/i.test(f.name); };
+        var last = "", f = null;
+        try { last = app.extractLabel(LABEL_KEY); } catch (e) {}
+        try {
+            var start = last ? new File(last) : null;
+            f = (start && start.parent && start.parent.exists)
+                ? start.openDlg(prompt, filter, false)
+                : File.openDialog(prompt, filter, false);
+        } catch (e) {
+            f = File.openDialog(prompt);
+        }
+        if (f) { try { app.insertLabel(LABEL_KEY, f.fsName); } catch (e) {} }
+        return f;
+    }
+
+    function mainDialog(tmpl, sheets, dataFile, opt) {
+        var fields = tmpl.names, i, k;
+        var st = { sheet: 0, hIdx: 0, header: [], recIdx: 0, built: { recs: [], warns: [] }, busy: false };
+
+        // 既定のシート：フィールドといちばんよく合うもの
+        var hdr = [], bestSheet = 0, bestScore = -1;
+        for (i = 0; i < sheets.length; i++) {
+            var g0 = guessHeaderRow(sheets[i].rows, fields);
+            hdr.push(g0.row);
+            if (g0.score > bestScore) { bestScore = g0.score; bestSheet = i; }
+        }
+
+        var w = new Window("dialog", SCRIPT_NAME);
+        w.alignChildren = ["fill", "top"];
+        w.spacing = 10;
+        w.margins = 16;
+
+        // --- 1. データ
+        var p1 = w.add("panel", undefined, "1. データ");
+        p1.alignChildren = ["left", "top"];
+        p1.margins = [12, 18, 12, 10];
+        p1.add("statictext", undefined, "ファイル: " + dataFile.name);
+        var g1 = p1.add("group");
+        g1.add("statictext", undefined, "シート:");
+        var sheetNames = [];
+        for (i = 0; i < sheets.length; i++) sheetNames.push(sheets[i].name);
+        var ddSheet = g1.add("dropdownlist", undefined, sheetNames);
+        ddSheet.preferredSize.width = 330;
+        g1.add("statictext", undefined, "  見出し行:");
+        var etH = g1.add("edittext", undefined, "1");
+        etH.characters = 4;
+        var stCount = p1.add("statictext", undefined, "");
+        stCount.characters = 64;
+
+        // --- 2. 対応
+        var p2 = w.add("panel", undefined, "2. テンプレートのフィールド ← Excel の列");
+        p2.alignChildren = ["fill", "top"];
+        p2.margins = [12, 18, 12, 10];
+        var dds = [], choices = [];
+        for (k = 0; k < fields.length; k++) {
+            var gf = p2.add("group");
+            var lb = gf.add("statictext", undefined, "<<" + fields[k] + ">>");
+            lb.preferredSize.width = 190;
+            var dd = gf.add("dropdownlist", undefined, []);
+            dd.preferredSize.width = 360;
+            dds.push(dd);
+            choices.push([]);
+        }
+
+        // --- 3. プレビュー
+        var p3 = w.add("panel", undefined, "3. プレビュー（整形後の値）");
+        p3.alignChildren = ["fill", "top"];
+        p3.margins = [12, 18, 12, 10];
+        var etPrev = p3.add("edittext", undefined, "", { multiline: true, readonly: true, scrolling: true });
+        etPrev.preferredSize = [560, 120];
+        var gNav = p3.add("group");
+        var btPrev = gNav.add("button", undefined, "◀ 前");
+        var stNav = gNav.add("statictext", undefined, "");
+        stNav.characters = 24;
+        var btNext = gNav.add("button", undefined, "次 ▶");
+
+        // --- 4. 整形
+        var p4 = w.add("panel", undefined, "4. 文字の整形");
+        p4.alignChildren = ["left", "top"];
+        p4.margins = [12, 18, 12, 10];
+        var cbHan = p4.add("checkbox", undefined, "全角英数字を半角にする");
+        cbHan.value = opt.toHankaku;
+        var cbHy = p4.add("checkbox", undefined, "住所・郵便番号のハイフン類（－ ― ‐ 数字間の ー）を半角 - にそろえる");
+        cbHy.value = opt.unifyHyphen;
+        var gZ = p4.add("group");
+        gZ.add("statictext", undefined, "郵便番号:");
+        var ddZip = gZ.add("dropdownlist", undefined, ZIP_FORMATS);
+        ddZip.selection = opt.zipFormat;
+        if (opt.zipFormat === 0) p4.add("statictext", undefined, "※ 郵便番号だけの枠（〒枠）があるので「ハイフンなし」を選んでいます");
+
+        // --- 5. あふれ
+        var p5 = w.add("panel", undefined, "5. 文字があふれた枠（結合後に自動調整）");
+        p5.alignChildren = ["left", "top"];
+        p5.margins = [12, 18, 12, 10];
+        var g5a = p5.add("group");
+        var cbHS = g5a.add("checkbox", undefined, "まず長体をかける（最小");
+        cbHS.value = opt.fitHScale;
+        var etHS = g5a.add("edittext", undefined, String(opt.minHScale));
+        etHS.characters = 4;
+        g5a.add("statictext", undefined, "%）");
+        var g5b = p5.add("group");
+        var cbSh = g5b.add("checkbox", undefined, "それでも入らなければ文字サイズを下げる（最小");
+        cbSh.value = opt.fitShrink;
+        var etPt = g5b.add("edittext", undefined, String(opt.minPoint));
+        etPt.characters = 4;
+        g5b.add("statictext", undefined, "pt）");
+
+        var gB = w.add("group");
+        gB.alignment = "right";
+        gB.add("button", undefined, "キャンセル", { name: "cancel" });
+        var btOk = gB.add("button", undefined, "データ結合を実行", { name: "ok" });
+
+        function curOpt() {
+            return {
+                toHankaku: cbHan.value,
+                unifyHyphen: cbHy.value,
+                zipFormat: ddZip.selection ? ddZip.selection.index : 1,
+                fitHScale: cbHS.value,
+                minHScale: Math.min(100, Math.max(1, parseFloat(etHS.text) || opt.minHScale)),
+                fitShrink: cbSh.value,
+                minPoint: Math.max(1, parseFloat(etPt.text) || opt.minPoint),
+                encoding: opt.encoding
+            };
+        }
+
+        function currentMaps() {
+            var m = [];
+            for (var j = 0; j < dds.length; j++) {
+                m.push(dds[j].selection ? choices[j][dds[j].selection.index] : { type: "blank" });
+            }
+            return m;
+        }
+
+        function fillChoices() {
+            st.busy = true;
+            var header = st.header;
+            for (var j = 0; j < fields.length; j++) {
+                var d = dds[j], list = [], g = guessField(fields[j], header), sel = -1, c;
+                d.removeAll();
+                for (c = 0; c < header.length; c++) {
+                    if (trimJ(str(header[c])) === "") continue;
+                    list.push({ type: "col", col: c });
+                    d.add("item", colName(c) + "列: " + trimJ(str(header[c])));
+                    if (g.type === "col" && g.col === c) sel = list.length - 1;
+                }
+                var parts = compositeParts(header, headerSide(normHeader(fields[j])));
+                if (parts.length) {
+                    list.push({ type: "comp", parts: parts });
+                    d.add("item", "【住所を組み立て】" + partsLabel(header, parts));
+                    if (g.type === "comp") sel = list.length - 1;
+                }
+                list.push({ type: "blank" });
+                d.add("item", "（空欄にする）");
+                if (sel < 0) sel = list.length - 1;
+                choices[j] = list;
+                d.selection = sel;
+            }
+            st.busy = false;
+        }
+
+        function show() {
+            var b = st.built, n = b.recs.length;
+            stCount.text = "データ: " + n + " 件" +
+                (b.warns.length ? "　／　要確認: " + b.warns.length + " 件（結合後にログに書き出します）" : "");
+            if (n === 0) {
+                etPrev.text = "（データがありません。シートと見出し行を確認してください）";
+                stNav.text = "";
+                return;
+            }
+            if (st.recIdx >= n) st.recIdx = n - 1;
+            if (st.recIdx < 0) st.recIdx = 0;
+            var rec = b.recs[st.recIdx], lines = [];
+            for (var j = 0; j < fields.length; j++) {
+                lines.push("<<" + fields[j] + ">>  " + (rec.values[j] === "" ? "（空）" : rec.values[j]));
+            }
+            etPrev.text = lines.join("\n");
+            stNav.text = (st.recIdx + 1) + " / " + n + " 件目（" + rec.rowNo + " 行目）";
+        }
+
+        function rebuild() {
+            if (st.busy) return;
+            st.built = buildRecords(sheets[st.sheet].rows, st.hIdx, fields, currentMaps(), curOpt(), st.header);
+            show();
+        }
+
+        function setHeaderRow(idx) {
+            st.hIdx = idx;
+            etH.text = String(idx + 1);
+            st.header = sheets[st.sheet].rows[idx] || [];
+            st.recIdx = 0;
+            fillChoices();
+            rebuild();
+        }
+
+        ddSheet.selection = bestSheet;
+        st.sheet = bestSheet;
+        setHeaderRow(hdr[bestSheet]);
+
+        ddSheet.onChange = function () {
+            if (!ddSheet.selection) return;
+            st.sheet = ddSheet.selection.index;
+            setHeaderRow(hdr[st.sheet]);
+        };
+        etH.onChange = function () {
+            var v = parseInt(etH.text, 10);
+            if (isNaN(v) || v < 1) v = 1;
+            setHeaderRow(v - 1);
+        };
+        for (k = 0; k < dds.length; k++) dds[k].onChange = rebuild;
+        cbHan.onClick = rebuild;
+        cbHy.onClick = rebuild;
+        ddZip.onChange = rebuild;
+        btPrev.onClick = function () { st.recIdx--; show(); };
+        btNext.onClick = function () { st.recIdx++; show(); };
+        btOk.onClick = function () {
+            rebuild();
+            if (st.built.recs.length === 0) {
+                alert("データが0件です。シートと見出し行を確認してください。", SCRIPT_NAME);
+                return;
+            }
+            w.close(1);
+        };
+
+        if (w.show() !== 1) return null;
+        return { sheet: st.sheet, hIdx: st.hIdx, header: st.header, maps: currentMaps(), opt: curOpt(), built: st.built };
+    }
+
+    // ============================================================
+    // ログ
+    // ============================================================
+    function writeTextFile(file, lines) {
+        try {
+            file.encoding = "UTF-8";
+            file.lineFeed = (File.fs === "Windows") ? "Windows" : "Unix";
+            if (!file.open("w")) return null;
+            file.write(String.fromCharCode(0xFEFF));
+            for (var i = 0; i < lines.length; i++) file.writeln(lines[i]);
+            file.close();
+            return file;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    // ============================================================
+    // メイン
+    // ============================================================
+    function main() {
+        if (app.documents.length === 0) {
+            alert("データ結合のテンプレート（.indd）を開いてから実行してください。", SCRIPT_NAME);
+            return;
+        }
+        var doc = app.activeDocument;
+        var tmpl = templateFields(doc);
+        if (tmpl.names.length === 0) {
+            alert("このドキュメントにデータ結合のフィールド（<<郵便番号>> など）が見つかりません。\n\n" +
+                  "データ結合用のテンプレートを開いてから実行してください。", SCRIPT_NAME);
+            return;
+        }
+        if (doc.pages.length > 2 &&
+            !confirm("テンプレートが " + doc.pages.length + " ページあります。\n" +
+                     "データ結合では、全ページが件数分複製されます。\n" +
+                     "前回の流し込みで増えたページが残っていないか確認してください。\n\n続けますか？", true, SCRIPT_NAME)) return;
+
+        var dataFile = pickDataFile();
+        if (!dataFile) return;
+
+        var sheets;
+        try {
+            sheets = readBook(dataFile, DEFAULTS);
+        } catch (e) {
+            alert("データを読み込めませんでした。\n\n" + e.message + errorWhere(e), SCRIPT_NAME);
+            return;
+        }
+
+        var opt0 = {}, key;
+        for (key in DEFAULTS) opt0[key] = DEFAULTS[key];
+        if (opt0.zipFormat < 0) opt0.zipFormat = autoZipFormat(tmpl);
+
+        var res = mainDialog(tmpl, sheets, dataFile, opt0);
+        if (!res) return;
+        var opt = res.opt, sheet = sheets[res.sheet], recs = res.built.recs;
+        var t0 = new Date().getTime();
+
+        // データ結合用ファイルを Excel と同じフォルダに書き出す
+        var base = dataFile.name.replace(/\.[^.]+$/, "");
+        var stem = (sheets.length > 1) ? base + "_" + safeFileName(sheet.name) : base;
+        var mergeFile = new File(dataFile.parent.fsName + "/" + stem + "_データ結合用.txt");
+        try {
+            writeMergeFile(mergeFile, tmpl.names, recs);
+        } catch (e) {
+            mergeFile = new File(Folder.temp.fsName + "/" + stem + "_データ結合用.txt");
+            try {
+                writeMergeFile(mergeFile, tmpl.names, recs);
+            } catch (e2) {
+                alert("データ結合用のファイルを書き出せませんでした。\n\n" + e2.message, SCRIPT_NAME);
+                return;
+            }
+        }
+
+        // データ結合（InDesign の機能をそのまま使う）
+        var where = { stage: "" }, mdoc = null;
+        var oldUIL = app.scriptPreferences.userInteractionLevel;
+        try {
+            app.scriptPreferences.userInteractionLevel = UserInteractionLevels.INTERACT_WITH_ALL;
+            mdoc = runMerge(doc, mergeFile, where);
+        } catch (e) {
+            app.scriptPreferences.userInteractionLevel = oldUIL;
+            alert("データ結合でエラーが発生しました。\n\n" + e.message + errorWhere({ stage: where.stage, line: e.line }), SCRIPT_NAME);
+            return;
+        }
+        app.scriptPreferences.userInteractionLevel = oldUIL;
+        if (!mdoc) {
+            alert("データ結合は実行しましたが、結合後のドキュメントが見つかりませんでした。", SCRIPT_NAME);
+            return;
+        }
+
+        // あふれた枠の調整（取り消しは1回で戻せるようにまとめる）
+        var fit = { fitted: 0, over: 0, overPages: [] }, fitLog = [], inner = null, fitErr = null;
+        var prog = progressWindow(SCRIPT_NAME, mdoc.pages.length);
+        var redraw = app.scriptPreferences.enableRedraw;
+        try {
+            app.scriptPreferences.enableRedraw = false;
+            app.doScript(function () {
+                try {
+                    fit = fitOverflows(mdoc, opt, fitLog, prog);
+                } catch (e1) {
+                    inner = { message: e1.message, line: e1.line, stage: "あふれの調整" };
+                    throw e1;
+                }
+            }, ScriptLanguage.JAVASCRIPT, undefined, UndoModes.ENTIRE_SCRIPT, SCRIPT_NAME + "（あふれの調整）");
+        } catch (e) {
+            fitErr = inner || e;
+        }
+        app.scriptPreferences.enableRedraw = redraw;
+        prog.close();
+        var sec = Math.round((new Date().getTime() - t0) / 100) / 10;
+
+        // ログ
+        var lines = [SCRIPT_NAME + " ログ", "",
+            "テンプレート : " + doc.name,
+            "データ       : " + dataFile.fsName,
+            "シート       : " + sheet.name + "（見出し " + (res.hIdx + 1) + " 行目）",
+            "結合用ファイル: " + mergeFile.fsName,
+            "件数         : " + recs.length, "",
+            "[フィールドの対応]"];
+        for (var k = 0; k < tmpl.names.length; k++) lines.push("<<" + tmpl.names[k] + ">> ← " + mapLabel(res.maps[k], res.header));
+        lines.push("", "[要確認のデータ] " + res.built.warns.length + " 件");
+        lines = lines.concat(res.built.warns);
+        lines.push("", "[文字があふれた枠] 自動調整 " + fit.fitted + " 枠 / 入りきらない " + fit.over + " 枠");
+        lines = lines.concat(fitLog);
+        var logFile = writeTextFile(new File(mergeFile.parent.fsName + "/" + stem + "_データ結合ログ.txt"), lines);
+
+        var msg = "完了しました（" + sec + " 秒）\n\n" +
+                  "結合 : " + recs.length + " 件 → 新しいドキュメント「" + mdoc.name + "」\n" +
+                  "あふれを自動調整 : " + fit.fitted + " 枠\n";
+        if (fit.over) {
+            msg += "入りきらない枠 : " + fit.over + " 枠（ページ " +
+                   fit.overPages.slice(0, 15).join(", ") + (fit.overPages.length > 15 ? " ほか" : "") + "）\n";
+        }
+        msg += "要確認のデータ : " + res.built.warns.length + " 件\n";
+        if (res.built.warns.length) {
+            msg += "\n" + res.built.warns.slice(0, 8).join("\n") + (res.built.warns.length > 8 ? "\n…ほか " + (res.built.warns.length - 8) + " 件" : "") + "\n";
+        }
+        if (fitErr) msg += "\n※ あふれの調整中にエラーが発生しました: " + fitErr.message + errorWhere(fitErr) + "\n";
+        if (logFile) msg += "\nログ: " + logFile.fsName;
+        msg += "\n\n結合結果は保存されていません。確認して保存してください。" +
+               "\n（あふれの自動調整は Ctrl+Z / ⌘+Z 1回で取り消せます）";
+        alert(msg, SCRIPT_NAME);
+    }
+
+    main();
+
+})();

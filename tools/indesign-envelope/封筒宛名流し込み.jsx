@@ -19,7 +19,7 @@
  *   4. ダイアログで Excel を選んで OK
  *   ※ 取り消しは Ctrl+Z（Mac: ⌘+Z）1回で全体が元に戻ります
  *
- * Excel は InDesign の Excel 読み込み機能で直接読むため、
+ * Excel（.xlsx）はスクリプトが直接読むため、
  * CSV 経由で番地が日付に化ける問題は起きません。
  */
 
@@ -761,6 +761,15 @@
         return /<<[^>]+>>|\u00AB[^\u00BB]+\u00BB|\u300A[^\u300B]+\u300B/.test(s);
     }
 
+    // データ結合のフィールドが入っているテキストフレームの数（はがきのように枠が分かれたテンプレートの判定用）
+    function countMergeFrames(page) {
+        var n = 0, frames = textFramesOf(page);
+        for (var i = 0; i < frames.length; i++) {
+            try { if (isMergePlaceholder(frames[i].parentStory.contents)) n++; } catch (e) {}
+        }
+        return n;
+    }
+
     function textFramesOf(page) {
         var out = [], items = page.allPageItems;
         for (var i = 0; i < items.length; i++) if (items[i] instanceof TextFrame) out.push(items[i]);
@@ -1113,6 +1122,13 @@
             return;
         }
         var doc = app.activeDocument;
+
+        if (countMergeFrames(doc.pages[0]) >= 2) {
+            alert("このテンプレートは、郵便番号・住所・氏名などのフィールド（<<〜>>）が別々の枠に分かれています。\n\n" +
+                  "このスクリプトは1つの宛名枠にまとめて流し込む封筒用です。\n" +
+                  "このテンプレートには「Excelからデータ結合.jsx」を使ってください。", SCRIPT_NAME);
+            return;
+        }
 
         var opt = showDialog(DEFAULTS);
         if (!opt) return;
