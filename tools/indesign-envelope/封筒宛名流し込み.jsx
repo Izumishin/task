@@ -1212,6 +1212,7 @@
     function writeLog(dataFile, lines) {
         try {
             var base = dataFile.name.replace(/\.[^.]+$/, "");
+            try { base = decodeURI(base); } catch (e0) {}
             var f = new File(dataFile.parent.fsName + "/" + base + "_流し込みログ.txt");
             f.encoding = "UTF-8";
             f.lineFeed = (File.fs === "Windows") ? "Windows" : "Unix";

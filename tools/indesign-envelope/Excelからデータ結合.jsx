@@ -808,6 +808,8 @@
     // 文字列中の <<名前>> を順に取り出す
     function scanPlaceholders(s) {
         var out = [], p = 0, a, b, name;
+        // « » は 1 文字の山かっこ。<< >> にそろえてから探す
+        s = s.split(String.fromCharCode(0xAB)).join("<<").split(String.fromCharCode(0xBB)).join(">>");
         while ((a = s.indexOf("<<", p)) >= 0) {
             b = s.indexOf(">>", a + 2);
             if (b < 0) break;
@@ -820,11 +822,25 @@
 
     // { names: [フィールド名...], alone: { "k"+名前: そのフィールドだけの枠がある } }
     // プレースホルダーの集まり → [{ name, ph }]（1つずつ読むので、壊れたものがあっても他は読める）
-    function placeholderNames(coll) {
-        var out = [], n = 0, i;
+    function placeholderNames(coll, diag) {
+        var out = [], n = 0, i, ph, name, a, len, f;
         try { n = coll.length; } catch (e) { return out; }
         for (i = 0; i < n; i++) {
-            try { out.push({ name: str(coll[i].field.fieldName), ph: coll[i] }); } catch (e) {}
+            name = "";
+            try { ph = coll[i]; } catch (e) { continue; }
+            if (diag) diag.ph++;
+            try { name = str(ph.field.fieldName); } catch (e) {}
+            if (name === "") {
+                // フィールドを直接読めないときは、本文の <<〜>> の文字から読む
+                try {
+                    a = ph.storyOffset.index; len = ph.length;
+                    f = scanPlaceholders(str(ph.parent.characters.itemByRange(a, a + len - 1).contents));
+                    if (f.length) name = f[0];
+                } catch (e) {}
+            }
+            if (name === "") continue;
+            if (diag) diag.phRead++;
+            out.push({ name: name, ph: ph });
         }
         return out;
     }
@@ -855,6 +871,7 @@
     //   extra: 今のデータソースにあるが使われていないフィールド（空欄の列として出す）, alone: 〒だけの枠 }
     function templateFields(doc) {
         var names = [], seen = {}, alone = {}, used = [], usedSeen = {}, extra = [], i, k, c;
+        var diag = { text: 0, ph: 0, phRead: 0, src: 0 };
         function add(n) {
             n = str(n);
             if (n === "" || seen["k" + n]) return;
@@ -874,6 +891,7 @@
             try { txt = str(stories[i].contents); } catch (e) { continue; }
             var found = scanPlaceholders(txt);
             for (k = 0; k < found.length; k++) add(found[k]);
+            diag.text += found.length;
             if (found.length === 1 && trimJ(txt) === "<<" + found[0] + ">>") alone["k" + found[0]] = true;
         }
         // データ結合のプレースホルダーとして登録されているもの（表の中・画像・QR コードも含む）
@@ -882,7 +900,7 @@
         try { colls.push(doc.dataMergeImagePlaceholders); } catch (e) {}
         try { colls.push(doc.dataMergeQrcodePlaceholders); } catch (e) {}
         for (c = 0; c < colls.length; c++) {
-            var list = placeholderNames(colls[c]);
+            var list = placeholderNames(colls[c], diag);
             for (i = 0; i < list.length; i++) {
                 add(list[i].name);
                 use(list[i].name);
@@ -893,14 +911,12 @@
                 } catch (e) {}
             }
         }
-        // 今のデータソースにある、ほかのフィールド
+        // テンプレートに設定されているデータソースの項目（データ結合パネルに並ぶもの）も対応づけの対象にする。
+        // プレースホルダーをスクリプトから読み取れない場合でも、ここから 住所・名前 などが分かる
         var src = sourceFieldNames(doc);
-        for (i = 0; i < src.length; i++) {
-            if (src[i] === "" || seen["k" + src[i]]) continue;
-            seen["k" + src[i]] = true;
-            extra.push(src[i]);
-        }
-        return { names: names, used: used, extra: extra, alone: alone };
+        diag.src = src.length;
+        for (i = 0; i < src.length; i++) add(src[i]);
+        return { names: names, used: used, extra: extra, alone: alone, diag: diag };
     }
 
     // ============================================================
@@ -1005,8 +1021,18 @@
             if (sc > bs) { bs = sc; best = j; }
         }
         if (headerRole(f) === "addr" && !(bs >= 50 && headerRole(normHeader(header[best])) === "addr")) {
-            // <<住所>> 1つに対して、Excel 側が 都道府県／住所1／住所2… に分かれている
-            var parts = compositeParts(header, headerSide(f));
+            // <<住所>> 1つに対して、Excel 側に住所をつないだ「結合」列があればそれを使う
+            var side = headerSide(f), comb = -1, anyComb = -1;
+            for (j = 0; j < header.length; j++) {
+                var hn = normHeader(header[j]);
+                if (headerRole(hn) !== "combined") continue;
+                if (anyComb < 0) anyComb = j;
+                if (headerSide(hn) === side && comb < 0) comb = j;
+            }
+            if (comb < 0) comb = anyComb;
+            if (comb >= 0) return { type: "col", col: comb, score: 60 };
+            // なければ 都道府県／住所1／住所2… から組み立てる
+            var parts = compositeParts(header, side);
             if (parts.length) return { type: "comp", parts: parts, score: 60 };
         }
         if (best >= 0) return { type: "col", col: best, score: bs };
@@ -1204,6 +1230,11 @@
         if (!file.open("w")) throw new Error("書き込めませんでした: " + file.fsName);
         file.write(String.fromCharCode(0xFF, 0xFE) + encodeUTF16LE(mergeFileText(fields, recs, extra)));
         file.close();
+    }
+
+    // File.name は日本語が %E9%80… の形になることがあるので元に戻す
+    function fileName(f) {
+        try { return decodeURI(f.name); } catch (e) { return f.name; }
     }
 
     function safeFileName(s) {
@@ -1441,7 +1472,8 @@
         var p1 = w.add("panel", undefined, "1. データ");
         p1.alignChildren = ["left", "top"];
         p1.margins = [12, 18, 12, 10];
-        p1.add("statictext", undefined, "ファイル: " + dataFile.name);
+        var fname = fileName(dataFile);
+        p1.add("statictext", undefined, "ファイル: " + (fname.length > 60 ? fname.substr(0, 58) + "…" : fname));
         var g1 = p1.add("group");
         g1.add("statictext", undefined, "シート:");
         var sheetNames = [];
@@ -1458,16 +1490,31 @@
         var p2 = w.add("panel", undefined, "2. テンプレートのフィールド ← Excel の列");
         p2.alignChildren = ["fill", "top"];
         p2.margins = [12, 18, 12, 10];
+        p2.add("statictext", undefined, "左がテンプレート（InDesign）の差し込み場所、右がそこに入れる Excel の列です。");
+        var gRows = p2.add("group");
+        gRows.orientation = "column";
+        gRows.alignChildren = ["fill", "top"];
         var dds = [], choices = [];
-        for (k = 0; k < fields.length; k++) {
-            var gf = p2.add("group");
-            var lb = gf.add("statictext", undefined, "<<" + fields[k] + ">>");
+        function addRow(name) {
+            var gf = gRows.add("group");
+            var lb = gf.add("statictext", undefined, showName(name));
             lb.preferredSize.width = 190;
             var dd = gf.add("dropdownlist", undefined, []);
             dd.preferredSize.width = 360;
             dds.push(dd);
             choices.push([]);
+            return dd;
         }
+        for (k = 0; k < fields.length; k++) addRow(fields[k]);
+        var gAdd = p2.add("group");
+        gAdd.add("statictext", undefined, "フィールドが足りないとき：");
+        var etNew = gAdd.add("edittext", undefined, "");
+        etNew.characters = 14;
+        var btAdd = gAdd.add("button", undefined, "追加");
+        gAdd.add("statictext", undefined, "（<<〜>> の名前を入力）");
+        var d0 = tmpl.diag || { text: 0, ph: 0, phRead: 0, src: 0 };
+        var stDiag = p2.add("statictext", undefined, "読み取り: 本文 " + d0.text + " / プレースホルダー " + d0.phRead + "/" + d0.ph + " / データソースの項目 " + d0.src);
+        try { stDiag.graphics.font = ScriptUI.newFont(stDiag.graphics.font.name, "REGULAR", 10); } catch (e) {}
 
         // --- 3. プレビュー
         var p3 = w.add("panel", undefined, "3. プレビュー（整形後の値）");
@@ -1540,8 +1587,13 @@
 
         function fillChoices() {
             st.busy = true;
+            for (var j = 0; j < fields.length; j++) fillRow(j);
+            st.busy = false;
+        }
+
+        function fillRow(j) {
             var header = st.header;
-            for (var j = 0; j < fields.length; j++) {
+            {
                 var d = dds[j], list = [], g = guessField(fields[j], header), sel = -1, c;
                 d.removeAll();
                 for (c = 0; c < header.length; c++) {
@@ -1562,7 +1614,6 @@
                 choices[j] = list;
                 d.selection = sel;
             }
-            st.busy = false;
         }
 
         function show() {
@@ -1615,6 +1666,21 @@
             setHeaderRow(v - 1);
         };
         for (k = 0; k < dds.length; k++) dds[k].onChange = rebuild;
+        btAdd.onClick = function () {
+            var n = trimJ(etNew.text), f = scanPlaceholders(n);
+            if (f.length) n = f[0];
+            if (n === "") return;
+            if (indexOfArr(fields, n) >= 0) { alert("<<" + n + ">> はすでにあります。", SCRIPT_NAME); return; }
+            fields.push(n);
+            var dd = addRow(n);
+            st.busy = true;
+            fillRow(fields.length - 1);
+            st.busy = false;
+            dd.onChange = rebuild;
+            etNew.text = "";
+            w.layout.layout(true);
+            rebuild();
+        };
         cbHan.onClick = rebuild;
         cbHy.onClick = rebuild;
         ddZip.onChange = rebuild;
@@ -1701,7 +1767,7 @@
         if (recs.length === 0) { alert("データが0件です。", SCRIPT_NAME); return; }
 
         // データ結合用ファイルを Excel と同じフォルダに書き出す
-        var base = dataFile.name.replace(/\.[^.]+$/, "");
+        var base = fileName(dataFile).replace(/\.[^.]+$/, "");
         var stem = (sheets.length > 1) ? base + "_" + safeFileName(sheet.name) : base;
         var mergeFile = new File(dataFile.parent.fsName + "/" + stem + "_データ結合用.txt");
         try {
