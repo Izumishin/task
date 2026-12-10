@@ -1445,6 +1445,29 @@
         return f;
     }
 
+    // 項目とのつながりが切れたデータ結合フィールド（データソースを削除した・以前の版で作られた など）。
+    // これを含む文字を置き換えると InDesign が強制終了するので、事前に見つけて止める
+    function brokenPlaceholders(d) {
+        var out = [], list = [], i, seen = {};
+        try { list = d.dataMergeTextPlaceholders.everyItem().getElements(); } catch (e) { return out; }
+        for (i = 0; i < list.length; i++) {
+            var ph = list[i], name = "", where = "場所不明", key = "?";
+            try { name = str(ph.field.fieldName); } catch (e) {}
+            if (name !== "") continue;
+            try {
+                var st = ph.parentStory, tf = st.textContainers[0], pg = null;
+                try { pg = tf.parentPage; } catch (e) {}
+                var t = str(st.contents).replace(/[\r\n]+/g, " ");
+                key = "s" + st.id;
+                where = (pg ? "p." + pg.name : "ページ外") + " の枠「" + (t.length > 24 ? t.substring(0, 24) + "…" : t) + "」";
+            } catch (e) {}
+            if (seen[key]) { seen[key].n++; continue; }
+            seen[key] = { where: where, n: 1 };
+            out.push(seen[key]);
+        }
+        return out;
+    }
+
     // 本物のデータ結合フィールドを、ただの文字 <<名前>> に変える
     function placeholdersToText(m, note) {
         var out = { text: 0, failed: 0, image: 0 }, list = [], i;
@@ -1454,6 +1477,7 @@
         for (i = list.length - 1; i >= 0; i--) {
             var ph = list[i], name = "", a, len;
             try { name = str(ph.field.fieldName); } catch (e) {}
+            if (name === "") { out.failed++; note("  （項目のないフィールドは変換しません）"); continue; }
             note("  <<" + name + ">> を文字に変換…");
             try {
                 a = ph.storyOffset.index; len = ph.length;
@@ -1461,8 +1485,6 @@
                 try { st = ph.parentStory; } catch (e0) {}
                 if (!st) st = ph.parent;
                 var r = st.characters.itemByRange(a, a + len - 1);
-                if (name === "") name = scanPlaceholders(str(r.contents))[0] || "";
-                if (name === "") { out.failed++; continue; }
                 r.contents = "<<" + name + ">>";
                 out.text++;
                 note("  　→ 変換しました");
@@ -1498,6 +1520,11 @@
         m = openQuiet(outFile, false);
         note("フィールドを文字に変換");
         res.info = placeholdersToText(m, note);
+        if (res.info.failed) {
+            try { m.close(SaveOptions.NO); } catch (e) {}
+            try { outFile.remove(); } catch (e) {}
+            throw new Error("テンプレートに、項目とのつながりが切れたデータ結合フィールドが " + res.info.failed + " 個あります。このまま差し込むと InDesign が落ちるため中止しました。");
+        }
         var nTpl = m.spreads.length;
         note("保存（テンプレート " + nTpl + " 見開き / " + m.pages.length + " ページ）");
         m.save();
@@ -2019,6 +2046,18 @@
         if (tmpl.names.length === 0) {
             alert("このドキュメントにデータ結合のフィールド（<<郵便番号>> など）が見つかりません。\n\n" +
                   "データ結合用のテンプレートを開いてから実行してください。", SCRIPT_NAME);
+            return;
+        }
+        var broken = brokenPlaceholders(doc);
+        if (broken.length) {
+            var bl = [], bn = 0;
+            for (var bi = 0; bi < broken.length; bi++) { bl.push("・" + broken[bi].where + "（" + broken[bi].n + " 個）"); bn += broken[bi].n; }
+            alert("このテンプレートには、項目とのつながりが切れたデータ結合フィールドが " + bn + " 個あります。\n" +
+                  "（データソースを削除した、以前の版のスクリプトで作られた などで起こります）\n" +
+                  "このまま差し込むと InDesign が強制終了するため、中止します。\n\n" + bl.join("\n") + "\n\n" +
+                  "直し方：上の枠の文字をすべて選択して削除し、<<郵便番号>> <<名前>> などをキーボードで打ち直してください。\n" +
+                  "それでもこのメッセージが出る場合は、その枠ごと削除し、新しい枠を作って打ち直してください。\n" +
+                  "（手で打った <<〜>> は、このスクリプトがそのまま置き換えます）", SCRIPT_NAME);
             return;
         }
         if (doc.pages.length > 2 &&
