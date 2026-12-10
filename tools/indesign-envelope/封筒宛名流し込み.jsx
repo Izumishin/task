@@ -53,7 +53,6 @@
 
         clearPages: true,        // 生成前に2ページ目以降を削除する（再実行用）
         headerRow: 1,
-        sheetName: "",
         encoding: 0              // CSV/TXTの文字コード 0:自動 1:UTF-8 2:Shift_JIS 3:UTF-16
     };
 
@@ -127,56 +126,93 @@
     // ============================================================
     function readDataFile(file, opt) {
         var ext = (file.name.match(/\.([^.]+)$/) || ["", ""])[1].toLowerCase();
-        if (ext === "xlsx" || ext === "xlsm" || ext === "xls") return readExcel(file, opt.sheetName);
+        if (ext === "xlsx" || ext === "xlsm" || ext === "xls") return readExcel(file);
         if (ext === "csv" || ext === "txt" || ext === "tsv") return readDelimited(file, ENCODINGS[opt.encoding]);
         throw new Error("対応していないファイル形式です: ." + ext + "\n（.xlsx / .xls / .csv / .txt を選んでください）");
     }
 
-    // InDesign の Excel 読み込みで一時ドキュメントに表として配置し、セルの文字列を取り出す
-    function readExcel(file, sheetName) {
+    function isUserCancel(e) {
+        var m = str(e && e.message);
+        return /キャンセル|cancel/i.test(m);
+    }
+
+    // Excel を開いていると作られるロックファイル（~$ファイル名）があるか
+    function excelSeemsOpen(file) {
+        var dir = file.parent.fsName + "/", n = file.name;
+        try {
+            if (new File(dir + "~$" + n).exists) return true;
+            if (n.length > 2 && new File(dir + "~$" + n.substr(2)).exists) return true;
+        } catch (e) {}
+        return false;
+    }
+
+    // InDesign の Excel 読み込みで一時ドキュメントに配置し、セルの文字列を取り出す。
+    // シート名や範囲をスクリプトから決め打ちすると、合わないときに InDesign が
+    // 「ユーザーによってキャンセルされました」で止まるため、
+    // 手動で配置するときと同じ「Microsoft Excel 読み込みオプション」を表示して選んでもらう。
+    function readExcel(file) {
         var ui = app.scriptPreferences.userInteractionLevel;
         var p = app.excelImportPreferences;
-        var keys = ["sheetName", "rangeName", "tableFormatting", "decimalPlaces",
-                    "useTypographersQuotes", "preserveGraphics", "showHiddenCells"];
+        var keys = ["tableFormatting", "decimalPlaces", "useTypographersQuotes", "preserveGraphics"];
         var saved = {};
         for (var k = 0; k < keys.length; k++) {
             try { saved[keys[k]] = p[keys[k]]; } catch (e) {}
         }
         var tmp = null;
         try {
-            app.scriptPreferences.userInteractionLevel = UserInteractionLevels.NEVER_INTERACT;
-            setPref(p, "sheetName", sheetName || "");
-            setPref(p, "rangeName", "");
+            // ダイアログの初期値：フォーマットなしテーブル／小数をそのまま／引用符を変換しない
             setPref(p, "tableFormatting", TableFormattingOptions.EXCEL_UNFORMATTED_TABLE);
             setPref(p, "decimalPlaces", 9);
             setPref(p, "useTypographersQuotes", false);
             setPref(p, "preserveGraphics", false);
-            setPref(p, "showHiddenCells", false);
 
-            tmp = app.documents.add(false);
-            var tf = tmp.pages[0].textFrames.add({ geometricBounds: [0, 0, 200, 200] });
-            tf.parentStory.insertionPoints[0].place(file);
-            if (tf.parentStory.tables.length === 0) {
-                throw new Error("Excel から表を読み取れませんでした。シート名を確認してください。");
+            app.scriptPreferences.userInteractionLevel = UserInteractionLevels.INTERACT_WITH_ALL;
+            tmp = app.documents.add(true);
+            var story = tmp.pages[0].textFrames.add({ geometricBounds: [0, 0, 200, 200] }).parentStory;
+            try {
+                story.insertionPoints[0].place(file, true);
+            } catch (e) {
+                if (isUserCancel(e)) {
+                    var why = excelSeemsOpen(file)
+                        ? "\n\nこの Excel ファイルは Excel で開いたままのようです。\nExcel を閉じてから、もう一度実行してください。"
+                        : "\n\n読み込みオプションで［キャンセル］を押した場合はこのメッセージが出ます。\n" +
+                          "そうでない場合は、Excel でファイルを閉じてから再度お試しいただくか、\n" +
+                          "Excel で［名前を付けて保存］→「Unicode テキスト (*.txt)」で保存した\nファイルを選んでください。";
+                    throw new Error("Excel の読み込みが中止されました。" + why);
+                }
+                throw e;
             }
-            var tbl = tf.parentStory.tables[0];
+            return storyToRows(story);
+        } finally {
+            if (tmp) { try { tmp.close(SaveOptions.NO); } catch (e) {} }
+            for (var key in saved) setPref(p, key, saved[key]);
+            app.scriptPreferences.userInteractionLevel = ui;
+        }
+    }
+
+    // 配置結果（表 または タブ区切りテキスト）を行×列の配列にする
+    function storyToRows(story) {
+        var rows = [], r, c;
+        if (story.tables.length > 0) {
+            var tbl = story.tables[0];
             var nC = tbl.columns.length;
-            var rows = [];
-            for (var r = 0; r < tbl.rows.length; r++) {
+            for (r = 0; r < tbl.rows.length; r++) {
                 var cells = tbl.rows[r].cells;
                 var row = [];
-                for (var c = 0; c < nC; c++) {
+                for (c = 0; c < nC; c++) {
                     var v = (c < cells.length) ? cells[c].contents : "";
                     row.push(typeof v === "string" ? v : "");
                 }
                 rows.push(row);
             }
             return rows;
-        } finally {
-            if (tmp) { try { tmp.close(SaveOptions.NO); } catch (e) {} }
-            for (var key in saved) setPref(p, key, saved[key]);
-            app.scriptPreferences.userInteractionLevel = ui;
         }
+        // 読み込みオプションで「フォーマットなしのタブ区切りテキスト」を選んだ場合
+        var txt = str(story.contents);
+        if (trimJ(txt) === "") throw new Error("Excel から読み取れたデータが空でした。シートと範囲を確認してください。");
+        var lines = txt.split(/\r\n|\r|\n/);
+        for (r = 0; r < lines.length; r++) rows.push(lines[r].split("\t"));
+        return rows;
     }
 
     function detectEncoding(file) {
@@ -502,11 +538,10 @@
         etFile.characters = 40;
         var btBrowse = gF.add("button", undefined, "参照...");
 
-        var gS = p1.add("group");
-        gS.add("statictext", undefined, "シート名:");
-        var etSheet = gS.add("edittext", undefined, opt.sheetName);
-        etSheet.characters = 14;
-        gS.add("statictext", undefined, "（空欄＝先頭のシート）");
+        p1.add("statictext", undefined,
+            "※ Excel の場合は、このあと InDesign の「Microsoft Excel 読み込みオプション」が出ます。\n" +
+            "    シートを選び、表は「フォーマットなしテーブル」のまま OK を押してください。",
+            { multiline: true });
 
         var gH = p1.add("group");
         gH.add("statictext", undefined, "見出し行:");
@@ -582,7 +617,6 @@
 
         return {
             file: etFile.text,
-            sheetName: trimJ(etSheet.text),
             headerRow: parseInt(etHeader.text, 10) || 1,
             encoding: ddEnc.selection.index,
             styleZip: trimJ(etZ.text), styleAddr: trimJ(etA.text), styleName: trimJ(etN.text),
