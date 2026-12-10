@@ -819,38 +819,88 @@
     }
 
     // { names: [フィールド名...], alone: { "k"+名前: そのフィールドだけの枠がある } }
+    // プレースホルダーの集まり → [{ name, ph }]（1つずつ読むので、壊れたものがあっても他は読める）
+    function placeholderNames(coll) {
+        var out = [], n = 0, i;
+        try { n = coll.length; } catch (e) { return out; }
+        for (i = 0; i < n; i++) {
+            try { out.push({ name: str(coll[i].field.fieldName), ph: coll[i] }); } catch (e) {}
+        }
+        return out;
+    }
+
+    // 今のデータソースのフィールド名
+    function sourceFieldNames(doc) {
+        var out = [], f, n = 0, i;
+        try { f = doc.dataMergeProperties.dataMergeFields; n = f.length; } catch (e) { return out; }
+        for (i = 0; i < n; i++) { try { out.push(str(f[i].fieldName)); } catch (e) {} }
+        return out;
+    }
+
+    // フィールド名を、見えない文字も分かる形で表示する（エラーの説明用）
+    function showName(n) {
+        var out = "", c, i;
+        for (i = 0; i < n.length; i++) {
+            c = n.charCodeAt(i);
+            if (c === 0x20) out += "［半角空白］";
+            else if (c === 0x3000) out += "［全角空白］";
+            else if (c === 0xFEFF) out += "［BOM］";
+            else if (c < 0x20 || c === 0xA0 || (c >= 0x200B && c <= 0x200F)) out += "［U+" + ("000" + c.toString(16).toUpperCase()).slice(-4) + "］";
+            else out += n.charAt(i);
+        }
+        return "<<" + out + ">>";
+    }
+
+    // { names: 画面で対応づけるフィールド, used: テンプレートで実際に使われているフィールド,
+    //   extra: 今のデータソースにあるが使われていないフィールド（空欄の列として出す）, alone: 〒だけの枠 }
     function templateFields(doc) {
-        var names = [], seen = {}, alone = {}, i, k;
+        var names = [], seen = {}, alone = {}, used = [], usedSeen = {}, extra = [], i, k, c;
         function add(n) {
             n = str(n);
             if (n === "" || seen["k" + n]) return;
             seen["k" + n] = true;
             names.push(n);
         }
+        function use(n) {
+            if (n === "" || usedSeen["k" + n]) return;
+            usedSeen["k" + n] = true;
+            used.push(n);
+        }
         // 文中に置かれた順に並べたいので、まずストーリーの文字から探す
         var stories = [];
         try { stories = doc.stories.everyItem().getElements(); } catch (e) {}
         for (i = 0; i < stories.length; i++) {
-            var c = "";
-            try { c = str(stories[i].contents); } catch (e) { continue; }
-            var found = scanPlaceholders(c);
+            var txt = "";
+            try { txt = str(stories[i].contents); } catch (e) { continue; }
+            var found = scanPlaceholders(txt);
             for (k = 0; k < found.length; k++) add(found[k]);
-            if (found.length === 1 && trimJ(c) === "<<" + found[0] + ">>") alone["k" + found[0]] = true;
+            if (found.length === 1 && trimJ(txt) === "<<" + found[0] + ">>") alone["k" + found[0]] = true;
         }
-        // データ結合のプレースホルダーとして登録されているもの
-        try {
-            var phs = doc.dataMergeTextPlaceholders.everyItem().getElements();
-            for (i = 0; i < phs.length; i++) {
-                var fn = "";
-                try { fn = phs[i].field.fieldName; } catch (e) { continue; }
-                add(fn);
+        // データ結合のプレースホルダーとして登録されているもの（表の中・画像・QR コードも含む）
+        var colls = [];
+        try { colls.push(doc.dataMergeTextPlaceholders); } catch (e) {}
+        try { colls.push(doc.dataMergeImagePlaceholders); } catch (e) {}
+        try { colls.push(doc.dataMergeQrcodePlaceholders); } catch (e) {}
+        for (c = 0; c < colls.length; c++) {
+            var list = placeholderNames(colls[c]);
+            for (i = 0; i < list.length; i++) {
+                add(list[i].name);
+                use(list[i].name);
+                if (c !== 0) continue;
                 try {
-                    var st = phs[i].parent, len = phs[i].length;
-                    if (st && len && st.characters.length <= len + 1) alone["k" + fn] = true;
+                    var st = list[i].ph.parent, len = list[i].ph.length;
+                    if (st && len && st.characters.length <= len + 1) alone["k" + list[i].name] = true;
                 } catch (e) {}
             }
-        } catch (e) {}
-        return { names: names, alone: alone };
+        }
+        // 今のデータソースにある、ほかのフィールド
+        var src = sourceFieldNames(doc);
+        for (i = 0; i < src.length; i++) {
+            if (src[i] === "" || seen["k" + src[i]]) continue;
+            seen["k" + src[i]] = true;
+            extra.push(src[i]);
+        }
+        return { names: names, used: used, extra: extra, alone: alone };
     }
 
     // ============================================================
@@ -1125,17 +1175,34 @@
         return out.join("");
     }
 
-    function mergeFileText(fields, recs) {
-        var lines = [fields.join("\t")];
-        for (var r = 0; r < recs.length; r++) lines.push(recs[r].values.join("\t"));
+    // fields の値は recs から、extra の列は空欄で書く
+    function mergeFileText(fields, recs, extra) {
+        var cols = fields.concat(extra || []), order = [], BOM = String.fromCharCode(0xFEFF), i, j, r;
+        for (i = 0; i < cols.length; i++) order.push(i);
+        // 先頭の列名が BOM で始まっていると、読み込むときにファイルの BOM と一緒に捨てられて
+        // 名前が変わってしまうので、BOM で始まらない列を先頭にする
+        if (cols.length && cols[0].charAt(0) === BOM) {
+            for (j = 1; j < cols.length; j++) {
+                if (cols[j].charAt(0) !== BOM) { order[0] = j; order[j] = 0; break; }
+            }
+        }
+        var pad = [];
+        for (i = fields.length; i < cols.length; i++) pad.push("");
+        function line(vals) {
+            var out = [];
+            for (var k = 0; k < order.length; k++) out.push(vals[order[k]]);
+            return out.join("\t");
+        }
+        var lines = [line(cols)];
+        for (r = 0; r < recs.length; r++) lines.push(line(recs[r].values.concat(pad)));
         return lines.join("\r\n") + "\r\n";
     }
 
-    function writeMergeFile(file, fields, recs) {
+    function writeMergeFile(file, fields, recs, extra) {
         file.encoding = "BINARY";
         file.lineFeed = "Unix";     // 自前で CR LF を書くので変換させない
         if (!file.open("w")) throw new Error("書き込めませんでした: " + file.fsName);
-        file.write(String.fromCharCode(0xFF, 0xFE) + encodeUTF16LE(mergeFileText(fields, recs)));
+        file.write(String.fromCharCode(0xFF, 0xFE) + encodeUTF16LE(mergeFileText(fields, recs, extra)));
         file.close();
     }
 
@@ -1146,13 +1213,25 @@
     // ============================================================
     // データ結合の実行
     // ============================================================
-    function runMerge(doc, file, where) {
+    function runMerge(doc, file, where, used) {
         var before = {}, i;
         for (i = 0; i < app.documents.length; i++) before["k" + app.documents[i].name] = true;
 
         var dmp = doc.dataMergeProperties;
         where.stage = "データソースの選択";
         dmp.selectDataSource(file);
+
+        // テンプレートのフィールドがすべてデータ側にあるか、結合の前に確かめる
+        where.stage = "フィールドの照合";
+        var have = sourceFieldNames(doc), missing = [], shown = [];
+        if (have.length) {
+            for (i = 0; i < used.length; i++) if (indexOfArr(have, used[i]) < 0) missing.push(showName(used[i]));
+            if (missing.length) {
+                for (i = 0; i < have.length; i++) shown.push(showName(have[i]));
+                throw new Error("テンプレートのフィールドのうち、次のものがデータ結合用ファイルの列に見つかりませんでした。\n  " +
+                    missing.join("\n  ") + "\n\nデータ結合用ファイルの列（InDesign が読み取った名前）:\n  " + shown.join(" / "));
+            }
+        }
 
         where.stage = "データ結合の設定";
         var pr = dmp.dataMergePreferences;
@@ -1626,11 +1705,11 @@
         var stem = (sheets.length > 1) ? base + "_" + safeFileName(sheet.name) : base;
         var mergeFile = new File(dataFile.parent.fsName + "/" + stem + "_データ結合用.txt");
         try {
-            writeMergeFile(mergeFile, tmpl.names, recs);
+            writeMergeFile(mergeFile, tmpl.names, recs, tmpl.extra);
         } catch (e) {
             mergeFile = new File(Folder.temp.fsName + "/" + stem + "_データ結合用.txt");
             try {
-                writeMergeFile(mergeFile, tmpl.names, recs);
+                writeMergeFile(mergeFile, tmpl.names, recs, tmpl.extra);
             } catch (e2) {
                 alert("データ結合用のファイルを書き出せませんでした。\n\n" + e2.message, SCRIPT_NAME);
                 return;
@@ -1642,10 +1721,18 @@
         var oldUIL = app.scriptPreferences.userInteractionLevel;
         try {
             app.scriptPreferences.userInteractionLevel = UserInteractionLevels.INTERACT_WITH_ALL;
-            mdoc = runMerge(doc, mergeFile, where);
+            mdoc = runMerge(doc, mergeFile, where, tmpl.used);
         } catch (e) {
             app.scriptPreferences.userInteractionLevel = oldUIL;
-            alert("データ結合でエラーが発生しました。\n\n" + e.message + errorWhere({ stage: where.stage, line: e.line }), SCRIPT_NAME);
+            var detail = "";
+            if (where.stage === "データ結合の実行") {
+                var tn = [], sn = [], have = sourceFieldNames(doc), q;
+                for (q = 0; q < tmpl.used.length; q++) tn.push(showName(tmpl.used[q]));
+                for (q = 0; q < have.length; q++) sn.push(showName(have[q]));
+                detail = "\n\nテンプレートのフィールド: " + (tn.length ? tn.join(" / ") : "（取得できません）") +
+                         "\nデータ側のフィールド: " + (sn.length ? sn.join(" / ") : "（取得できません）");
+            }
+            alert("データ結合でエラーが発生しました。\n\n" + e.message + detail + errorWhere({ stage: where.stage, line: e.line }), SCRIPT_NAME);
             return;
         }
         app.scriptPreferences.userInteractionLevel = oldUIL;
@@ -1683,7 +1770,8 @@
             "結合用ファイル: " + mergeFile.fsName,
             "件数         : " + recs.length, "",
             "[フィールドの対応]"];
-        for (var k = 0; k < tmpl.names.length; k++) lines.push("<<" + tmpl.names[k] + ">> ← " + mapLabel(res.maps[k], res.header));
+        for (var k = 0; k < tmpl.names.length; k++) lines.push(showName(tmpl.names[k]) + " ← " + mapLabel(res.maps[k], res.header));
+        for (k = 0; k < tmpl.extra.length; k++) lines.push(showName(tmpl.extra[k]) + " ← （テンプレートで未使用のため空欄）");
         lines.push("", "[要確認のデータ] " + built.warns.length + " 件");
         lines = lines.concat(built.warns);
         lines.push("", "[文字があふれた枠] 自動調整 " + fit.fitted + " 枠 / 入りきらない " + fit.over + " 枠");
