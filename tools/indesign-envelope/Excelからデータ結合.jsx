@@ -14,7 +14,7 @@
  * 使い方
  *   1. データ結合のテンプレート（.indd）を開く
  *   2. スクリプトパネルからこのスクリプトをダブルクリック
- *   3. Excel を選び、シートと対応を確認して［データ結合を実行］
+ *   3. Excel を選び、シートと対応を確認して［差し込みを実行］
  *   → 結合結果は新しいドキュメントとして作られます（テンプレートは残ります）
  *
  * 封筒のように、1つの枠に〒・住所・氏名をまとめて入れるテンプレートは
@@ -39,7 +39,9 @@
         minHScale: 80,           //   最小 %
         fitShrink: true,         // それでも入らなければ文字サイズを下げる
         minPoint: 6,             //   最小 pt
-        encoding: 0              // CSV/TXT の文字コード 0:自動
+        encoding: 0,             // CSV/TXT の文字コード 0:自動
+        method: 0,               // 差し込み方法 0:スクリプトで差し込む（安定） 1:InDesign のデータ結合
+        chunk: 50                // スクリプトで差し込むとき、この件数ごとに保存して開き直す（メモリ対策）
     };
 
     var ENCODINGS = ["auto", "UTF-8", "Shift_JIS", "UTF-16"];
@@ -1324,12 +1326,58 @@
         return n > 0;
     }
 
-    function substituteTyped(mdoc, recs, fields, tplPages, prog) {
-        var res = { replaced: 0, unknown: [], note: "" }, keyIdx = {}, unknownSeen = {}, k;
+    function fieldKeyIndex(fields) {
+        var keyIdx = {}, k, key;
         for (k = 0; k < fields.length; k++) {
-            var key = "k" + normHeader(fields[k]);
+            key = "k" + normHeader(fields[k]);
             if (!keyIdx.hasOwnProperty(key)) keyIdx[key] = k;
         }
+        return keyIdx;
+    }
+
+    // 1ページ分：ページ上の <<〜>> を、そのデータの値に置き換える
+    function substitutePage(page, rec, keyIdx, res, unknownSeen) {
+        var items = page.allPageItems, seen = {};
+        for (var i = 0; i < items.length; i++) {
+            var tf = items[i], story;
+            try {
+                if (tf.constructor.name !== "TextFrame") continue;
+                story = tf.parentStory;
+                if (seen["s" + story.id]) continue;
+                seen["s" + story.id] = true;
+            } catch (e) { continue; }
+            var hits = findGrepIn(story);
+            // 後ろから置き換えれば、前の位置はずれない
+            for (var h = hits.length - 1; h >= 0; h--) {
+                var t = hits[h], nm = scanPlaceholders(str(t.contents))[0] || "";
+                var idx = keyIdx["k" + normHeader(nm)];
+                if (idx === undefined) {
+                    if (!unknownSeen["k" + nm]) { unknownSeen["k" + nm] = true; res.unknown.push(nm); }
+                    continue;
+                }
+                var v = rec.values[idx];
+                res.replaced++;
+                if (v !== "") { t.contents = v; continue; }
+                var ps = -1;
+                try { ps = t.paragraphs[0].characters.firstItem().index; } catch (e) {}
+                t.remove();
+                // 空になった行は消す（データ結合の「空のフィールドを含む空行を削除」と同じ）。
+                // 同じ行の前にまだ <<〜>> が残っていれば空にならないので、その時点では消さない
+                if (ps < 0) continue;
+                try {
+                    var pc = str(story.characters[ps].paragraphs[0].contents);
+                    if (pc === "\r") story.characters[ps].paragraphs[0].remove();
+                    else if (pc === "" && ps > 0) story.characters[ps - 1].remove();   // 最後の行が空：前の改行を消す
+                } catch (e) {
+                    if (ps > 0 && ps >= story.characters.length) { try { story.characters[ps - 1].remove(); } catch (e2) {} }
+                }
+            }
+        }
+    }
+
+    // InDesign のデータ結合の結果（全ページ）に対して、手入力の <<〜>> を置き換える
+    function substituteTyped(mdoc, recs, fields, tplPages, prog) {
+        var res = { replaced: 0, unknown: [], note: "" }, keyIdx = fieldKeyIndex(fields), unknownSeen = {};
         var pages = mdoc.pages.everyItem().getElements();
         if (pages.length !== recs.length * tplPages) {
             res.note = "結合後のページ数（" + pages.length + "）が 件数×テンプレートのページ数（" + (recs.length * tplPages) + "）と合いません。置き換えた値を確認してください";
@@ -1340,42 +1388,7 @@
                 if (p % 5 === 0) prog.set(p, "手入力の <<〜>> を置き換えています " + (p + 1) + " / " + pages.length + " ページ");
                 var rec = recs[Math.floor(p / tplPages)];
                 if (!rec) break;
-                var items = pages[p].allPageItems, seen = {};
-                for (var i = 0; i < items.length; i++) {
-                    var tf = items[i], story;
-                    try {
-                        if (tf.constructor.name !== "TextFrame") continue;
-                        story = tf.parentStory;
-                        if (seen["s" + story.id]) continue;
-                        seen["s" + story.id] = true;
-                    } catch (e) { continue; }
-                    var hits = findGrepIn(story);
-                    // 後ろから置き換えれば、前の位置はずれない
-                    for (var h = hits.length - 1; h >= 0; h--) {
-                        var t = hits[h], nm = scanPlaceholders(str(t.contents))[0] || "";
-                        var idx = keyIdx["k" + normHeader(nm)];
-                        if (idx === undefined) {
-                            if (!unknownSeen["k" + nm]) { unknownSeen["k" + nm] = true; res.unknown.push(nm); }
-                            continue;
-                        }
-                        var v = rec.values[idx];
-                        res.replaced++;
-                        if (v !== "") { t.contents = v; continue; }
-                        var ps = -1;
-                        try { ps = t.paragraphs[0].characters.firstItem().index; } catch (e) {}
-                        t.remove();
-                        // 空になった行は消す（データ結合の「空のフィールドを含む空行を削除」と同じ）。
-                        // 同じ行の前にまだ <<〜>> が残っていれば空にならないので、その時点では消さない
-                        if (ps < 0) continue;
-                        try {
-                            var pc = str(story.characters[ps].paragraphs[0].contents);
-                            if (pc === "\r") story.characters[ps].paragraphs[0].remove();
-                            else if (pc === "" && ps > 0) story.characters[ps - 1].remove();   // 最後の行が空：前の改行を消す
-                        } catch (e) {
-                            if (ps > 0 && ps >= story.characters.length) { try { story.characters[ps - 1].remove(); } catch (e2) {} }
-                        }
-                    }
-                }
+                substitutePage(pages[p], rec, keyIdx, res, unknownSeen);
             }
         } finally {
             resetFind();
@@ -1456,24 +1469,61 @@
         return out;
     }
 
-    function scriptMerge(doc, count, outFile, prog) {
+    function openQuiet(file, show) {
         var uil = app.scriptPreferences.userInteractionLevel, m;
-        doc.saveACopy(outFile);
         try {
             app.scriptPreferences.userInteractionLevel = UserInteractionLevels.NEVER_INTERACT;
-            m = app.open(outFile, true);
+            m = app.open(file, show);
         } finally {
             app.scriptPreferences.userInteractionLevel = uil;
         }
         if (m && m.constructor.name === "Array") m = m[0];
-        var info = placeholdersToText(m);
-        var spreads = m.spreads.everyItem().getElements();
-        prog.setMax(count);
-        for (var r = 1; r < count; r++) {
-            if (r % 10 === 1) prog.set(r, "ページを作っています " + (r + 1) + " / " + count + " 件");
-            for (var s2 = 0; s2 < spreads.length; s2++) spreads[s2].duplicate(LocationOptions.AT_END);
+        return m;
+    }
+
+    // テンプレートのコピーに、1件ずつページを複製して差し込む。
+    //   ・複製したページはすぐに置き換える（元のページは最後に1件目で置き換える）
+    //   ・chunk 件ごとに保存して開き直し、メモリと取り消し履歴をため込まない（InDesign が落ちないように）
+    //   ・作業中はウィンドウを出さない
+    function scriptMerge(doc, recs, fields, outFile, chunk, prog, note) {
+        var res = { replaced: 0, unknown: [], note: "", info: null, doc: null }, unknownSeen = {};
+        var keyIdx = fieldKeyIndex(fields), m, r, s2, q, pgs;
+        note("テンプレートのコピーを作成: " + outFile.fsName);
+        doc.saveACopy(outFile);
+        m = openQuiet(outFile, false);
+        note("フィールドを文字に変換");
+        res.info = placeholdersToText(m);
+        var nTpl = m.spreads.length;
+        m.save();
+        prog.setMax(recs.length);
+        try {
+            for (r = 1; r < recs.length; r++) {
+                if (r % 5 === 1) prog.set(r, "差し込んでいます " + (r + 1) + " / " + recs.length + " 件");
+                for (s2 = 0; s2 < nTpl; s2++) {
+                    var sp = m.spreads.item(s2).duplicate(LocationOptions.AT_END);
+                    pgs = sp.pages.everyItem().getElements();
+                    for (q = 0; q < pgs.length; q++) substitutePage(pgs[q], recs[r], keyIdx, res, unknownSeen);
+                }
+                if (chunk > 0 && r % chunk === 0) {
+                    m.save();
+                    m.close(SaveOptions.NO);
+                    note((r + 1) + " 件目まで保存");
+                    m = openQuiet(outFile, false);
+                }
+            }
+            // 最後に、元のページを1件目のデータで置き換える
+            for (s2 = 0; s2 < nTpl; s2++) {
+                pgs = m.spreads.item(s2).pages.everyItem().getElements();
+                for (q = 0; q < pgs.length; q++) substitutePage(pgs[q], recs[0], keyIdx, res, unknownSeen);
+            }
+            m.save();
+            note("差し込み完了: " + recs.length + " 件");
+        } finally {
+            resetFind();
         }
-        return { doc: m, info: info };
+        prog.set(recs.length, "");
+        res.doc = m;
+        return res;
     }
 
     // ============================================================
@@ -1776,10 +1826,19 @@
         etPt.characters = 4;
         g5b.add("statictext", undefined, "pt）");
 
+        // --- 6. 差し込み方法
+        var p6 = w.add("panel", undefined, "6. 差し込み方法");
+        p6.alignChildren = ["left", "top"];
+        p6.margins = [12, 18, 12, 10];
+        var rbOwn = p6.add("radiobutton", undefined, "スクリプトで差し込む（おすすめ：手入力の <<〜>> も置き換え・少しずつ保存して InDesign が落ちにくい）");
+        var rbNative = p6.add("radiobutton", undefined, "InDesign のデータ結合を使う（速いが、テンプレートによっては失敗・強制終了することがあります）");
+        rbOwn.value = (opt.method !== 1);
+        rbNative.value = (opt.method === 1);
+
         var gB = w.add("group");
         gB.alignment = "right";
         gB.add("button", undefined, "キャンセル", { name: "cancel" });
-        var btOk = gB.add("button", undefined, "データ結合を実行", { name: "ok" });
+        var btOk = gB.add("button", undefined, "差し込みを実行", { name: "ok" });
 
         function curOpt() {
             return {
@@ -1790,7 +1849,9 @@
                 minHScale: Math.min(100, Math.max(1, parseFloat(etHS.text) || opt.minHScale)),
                 fitShrink: cbSh.value,
                 minPoint: Math.max(1, parseFloat(etPt.text) || opt.minPoint),
-                encoding: opt.encoding
+                encoding: opt.encoding,
+                method: rbNative.value ? 1 : 0,
+                chunk: opt.chunk
             };
         }
 
@@ -2007,117 +2068,119 @@
             }
         }
 
-        // データ結合（InDesign の機能をそのまま使う）
+        // 経過の記録（途中で InDesign が落ちても、どこまで進んだか分かるように1行ずつ書く）
+        var noteFile = new File(mergeFile.parent.fsName + "/" + stem + "_経過.txt");
+        try { noteFile.encoding = "UTF-8"; noteFile.open("w"); noteFile.write(String.fromCharCode(0xFEFF)); noteFile.close(); } catch (e) {}
+        var note = function (t) {
+            try {
+                var d = new Date();
+                noteFile.open("a");
+                noteFile.writeln(("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2) + ":" + ("0" + d.getSeconds()).slice(-2) + " " + t);
+                noteFile.close();
+            } catch (e) {}
+        };
+        note("開始: " + doc.name + " / " + sheet.name + " / " + recs.length + " 件 / 方法 " + (opt.method === 1 ? "InDesign のデータ結合" : "スクリプト"));
+
         var where = { stage: "" }, mdoc = null, conv = { replaced: 0, unknown: [], note: "" };
         var typed = hasTypedPlaceholders(doc), tplPages = doc.pages.length;
-        var oldUIL = app.scriptPreferences.userInteractionLevel;
-        var retried = [], mergeErr = null;
-        // 本物のデータ結合フィールドが1つもない（手入力の <<〜>> だけ）なら、最初からスクリプトで差し込む
         var noRealFields = !!(tmpl.diag && tmpl.diag.ph === 0);
-        if (noRealFields) {
-            where.stage = "データ結合の実行";
-            mergeErr = new Error("テンプレートに InDesign のデータ結合フィールドがありません");
-        } else try {
-            app.scriptPreferences.userInteractionLevel = UserInteractionLevels.INTERACT_WITH_ALL;
-            try {
-                mdoc = runMerge(doc, mergeFile, where, tmpl.used);
-            } catch (e0) {
-                if (where.stage !== "データ結合の実行") throw e0;
-                // 見えない場所に古い <<〜>> が残っていると結合が止まる。名前は読み取れないので、
-                // ありそうな名前（画面で外したもの・Excel の見出し・よく使う名前）を空欄の列として足して、1回だけやり直す
-                var cand = [].concat(res.removed || [], res.header || [],
-                    ["住所", "氏名", "名前", "郵便番号", "〒", "宛名", "敬称", "都道府県", "都道府県名", "住所1", "住所2", "住所3"]);
-                for (var c2 = 0; c2 < cand.length; c2++) {
-                    var cn = trimJ(str(cand[c2]));
-                    if (cn === "" || cn.length > 64 || /[\t\r\n"]/.test(cn)) continue;
-                    if (indexOfArr(tmpl.names, cn) >= 0 || indexOfArr(tmpl.extra, cn) >= 0) continue;
-                    tmpl.extra.push(cn);
-                    retried.push(cn);
-                }
-                if (!retried.length) throw e0;
-                where.stage = "空欄の列を足して再実行";
-                writeMergeFile(mergeFile, tmpl.names, recs, tmpl.extra);
-                mdoc = runMerge(doc, mergeFile, where, tmpl.used);
-            }
-        } catch (e) {
-            mergeErr = e;
-        }
-        app.scriptPreferences.userInteractionLevel = oldUIL;
+        var useNative = (opt.method === 1) && !noRealFields;
+        var nativeErr = null, own = null;
 
-        // InDesign のデータ結合がテンプレートを受け付けないときは、スクリプトで差し込む
-        var own = null, ownErr = null;
-        if (mergeErr && where.stage === "データ結合の実行") {
-            var outDir = mergeFile.parent.fsName;
-            var outFile = uniqueFile(outDir, stem + "_差し込み結果", ".indd");
-            var prog0 = progressWindow(SCRIPT_NAME, recs.length);
-            var redraw0 = app.scriptPreferences.enableRedraw;
+        // 1) InDesign のデータ結合（選んだときだけ。失敗しても同じ結合はやり直さない）
+        if (useNative) {
+            var oldUIL = app.scriptPreferences.userInteractionLevel;
+            try {
+                app.scriptPreferences.userInteractionLevel = UserInteractionLevels.INTERACT_WITH_ALL;
+                note("InDesign のデータ結合を実行");
+                mdoc = runMerge(doc, mergeFile, where, tmpl.used);
+            } catch (e) {
+                nativeErr = e;
+            }
+            app.scriptPreferences.userInteractionLevel = oldUIL;
+            if (nativeErr && where.stage !== "データ結合の実行") {
+                alert("データ結合でエラーが発生しました。\n\n" + nativeErr.message + errorWhere({ stage: where.stage, line: nativeErr.line }), SCRIPT_NAME);
+                return;
+            }
+            if (nativeErr) note("InDesign のデータ結合が失敗: " + nativeErr.message + " → スクリプトで差し込みます");
+            else if (!mdoc) {
+                alert("データ結合は実行しましたが、結合後のドキュメントが見つかりませんでした。", SCRIPT_NAME);
+                return;
+            }
+        }
+
+        // 2) スクリプトで差し込む（既定。InDesign のデータ結合が失敗したときも）
+        var prog = progressWindow(SCRIPT_NAME, recs.length);
+        var redraw = app.scriptPreferences.enableRedraw;
+        if (!useNative || nativeErr) {
+            var outFile = uniqueFile(mergeFile.parent.fsName, stem + "_差し込み結果", ".indd");
             try {
                 app.scriptPreferences.enableRedraw = false;
                 try {
-                    own = scriptMerge(doc, recs.length, outFile, prog0);
+                    own = scriptMerge(doc, recs, tmpl.names, outFile, opt.chunk, prog, note);
                 } catch (e3) {
                     if (outFile.exists) throw e3;
                     // 保存できない場所なら、デスクトップに作る
                     outFile = uniqueFile(Folder.desktop.fsName, stem + "_差し込み結果", ".indd");
-                    own = scriptMerge(doc, recs.length, outFile, prog0);
+                    own = scriptMerge(doc, recs, tmpl.names, outFile, opt.chunk, prog, note);
                 }
                 mdoc = own.doc;
-                typed = true;
-                mergeErr = null;
+                conv = { replaced: own.replaced, unknown: own.unknown, note: "" };
             } catch (e4) {
-                ownErr = e4;
+                app.scriptPreferences.enableRedraw = redraw;
+                prog.close();
+                note("エラー: " + e4.message);
+                alert("差し込みでエラーが発生しました。\n\n" + e4.message + errorWhere({ stage: "スクリプトでの差し込み", line: e4.line }) +
+                      (nativeErr ? "\n\n（その前に InDesign のデータ結合も失敗しています: " + nativeErr.message + "）" : "") +
+                      "\n\n途中までの結果: " + outFile.fsName + "\n経過: " + noteFile.fsName, SCRIPT_NAME);
+                return;
             }
-            app.scriptPreferences.enableRedraw = redraw0;
-            prog0.close();
-        }
-        if (mergeErr) {
-            var e = mergeErr;
-            var detail = "";
-            if (where.stage === "データ結合の実行") {
-                var tn = [], sn = [], have = sourceFieldNames(doc), q, now = tmpl.used;
-                try { now = templateFields(doc).used; } catch (e2) {}
-                for (q = 0; q < now.length; q++) tn.push(showName(now[q]));
-                for (q = 0; q < have.length; q++) sn.push(showName(have[q]));
-                var mt = masterPlaceholderTexts(doc);
-                detail = "\n\nテンプレートのフィールド: " + (tn.length ? tn.join(" / ") : "（取得できません）") +
-                         (mt.length ? "\nマスターページ: " + mt.join(" / ") : "") +
-                         "\nデータ側のフィールド: " + (sn.length ? sn.join(" / ") : "（取得できません）") +
-                         "\n\n上の一覧で足りないものがない場合は、マスターページ・非表示のレイヤー・ペーストボードに、" +
-                         "古い <<〜>> のフィールドが残っていないか確認してください。";
-            }
-            if (ownErr) detail += "\n\nスクリプトでの差し込みもできませんでした: " + ownErr.message + errorWhere({ stage: "スクリプトでの差し込み", line: ownErr.line });
-            alert("データ結合でエラーが発生しました。\n\n" + e.message + detail + errorWhere({ stage: where.stage, line: e.line }), SCRIPT_NAME);
-            return;
         }
         // 次回のために、このテンプレートで使ったフィールド名を覚えておく
         saveFieldHistory(doc, [tmpl.names, tmpl.extra]);
-        if (!mdoc) {
-            alert("データ結合は実行しましたが、結合後のドキュメントが見つかりませんでした。", SCRIPT_NAME);
-            return;
-        }
 
-        // あふれた枠の調整（取り消しは1回で戻せるようにまとめる）
+        // 3) あふれた枠の調整
         var fit = { fitted: 0, over: 0, overPages: [] }, fitLog = [], inner = null, fitErr = null;
-        var prog = progressWindow(SCRIPT_NAME, mdoc.pages.length);
-        var redraw = app.scriptPreferences.enableRedraw;
         try {
             app.scriptPreferences.enableRedraw = false;
-            app.doScript(function () {
-                try {
-                    if (typed) conv = substituteTyped(mdoc, recs, tmpl.names, tplPages, prog);
-                    fit = fitOverflows(mdoc, opt, fitLog, prog);
-                } catch (e1) {
-                    inner = { message: e1.message, line: e1.line, stage: "結合後の処理" };
-                    throw e1;
-                }
-            }, ScriptLanguage.JAVASCRIPT, undefined, UndoModes.ENTIRE_SCRIPT, SCRIPT_NAME + "（あふれの調整）");
+            note("あふれた枠の調整");
+            if (own) {
+                // 保存済みのファイルなので取り消し履歴は使わない（調整後に保存）
+                fit = fitOverflows(mdoc, opt, fitLog, prog);
+            } else {
+                // 取り消しは1回で戻せるようにまとめる（FAST：取り消し用の記録を軽くする）
+                app.doScript(function () {
+                    try {
+                        if (typed) conv = substituteTyped(mdoc, recs, tmpl.names, tplPages, prog);
+                        fit = fitOverflows(mdoc, opt, fitLog, prog);
+                    } catch (e1) {
+                        inner = { message: e1.message, line: e1.line, stage: "結合後の処理" };
+                        throw e1;
+                    }
+                }, ScriptLanguage.JAVASCRIPT, undefined, UndoModes.FAST_ENTIRE_SCRIPT, SCRIPT_NAME + "（あふれの調整）");
+            }
         } catch (e) {
             fitErr = inner || e;
+            note("あふれの調整でエラー: " + fitErr.message);
         }
         app.scriptPreferences.enableRedraw = redraw;
         prog.close();
-        var saved = false;
-        if (own) { try { mdoc.save(); saved = true; } catch (e) {} }
+
+        // スクリプトで差し込んだ結果は、保存してからウィンドウ付きで開き直して見せる
+        var saved = false, outPath = null, resultName = "";
+        if (own) {
+            try { outPath = mdoc.fullName; } catch (e) {}
+            try { mdoc.save(); saved = true; } catch (e) {}
+            if (saved && outPath) {
+                try { mdoc.close(SaveOptions.NO); openQuiet(outPath, true); } catch (e) {}
+            } else {
+                try { mdoc.windows.add(); } catch (e) {}
+            }
+            resultName = outPath ? fileName(outPath) : "";
+        } else {
+            resultName = mdoc.name;
+        }
+        note("完了");
         var sec = Math.round((new Date().getTime() - t0) / 100) / 10;
 
         // ログ
@@ -2130,9 +2193,8 @@
             "[フィールドの対応]"];
         for (var k = 0; k < tmpl.names.length; k++) lines.push(showName(tmpl.names[k]) + " ← " + mapLabel(res.maps[k], res.header));
         for (k = 0; k < tmpl.extra.length; k++) lines.push(showName(tmpl.extra[k]) + " ← （テンプレートで未使用のため空欄）");
-        if (own) lines.push("", "[スクリプトで差し込み] InDesign のデータ結合がテンプレートを受け付けなかったため、テンプレートのコピーに直接差し込みました: " + mdoc.fullName.fsName +
+        if (own) lines.push("", "[スクリプトで差し込み] テンプレートのコピーに直接差し込みました" + (nativeErr ? "（InDesign のデータ結合が失敗: " + nativeErr.message + "）" : "") + ": " + (outPath ? outPath.fsName : "") +
             "（フィールド " + own.info.text + " 個を文字に変換" + (own.info.failed ? "・変換できず " + own.info.failed + " 個" : "") + (own.info.image ? "・画像/QR は未対応 " + own.info.image + " 個" : "") + "）");
-        if (retried.length && !own) lines.push("", "[再実行] 見えない場所の古い <<〜>> のため、空欄の列を足して結合: " + retried.join(" / "));
         lines.push("", "[手入力の <<〜>> の置き換え] " + conv.replaced + " か所" + (conv.note ? "（" + conv.note + "）" : ""));
         for (k = 0; k < conv.unknown.length; k++) lines.push("置き換えられず: <<" + conv.unknown[k] + ">>（同じ名前のフィールドが一覧にありません）");
         lines.push("", "[要確認のデータ] " + built.warns.length + " 件");
@@ -2142,7 +2204,7 @@
         var logFile = writeTextFile(new File(mergeFile.parent.fsName + "/" + stem + "_データ結合ログ.txt"), lines);
 
         var msg = "完了しました（" + sec + " 秒）\n\n" +
-                  "結合 : " + recs.length + " 件 → " + (own ? "スクリプトで差し込み「" : "新しいドキュメント「") + mdoc.name + "」\n" +
+                  "結合 : " + recs.length + " 件 → " + (own ? "スクリプトで差し込み「" : "新しいドキュメント「") + resultName + "」\n" +
                   "あふれを自動調整 : " + fit.fitted + " 枠\n";
         if (fit.over) {
             msg += "入りきらない枠 : " + fit.over + " 枠（ページ " +
@@ -2150,11 +2212,9 @@
         }
         if (conv.replaced) msg += "手入力の <<〜>> を置き換え : " + conv.replaced + " か所\n";
         if (own) {
-            msg += "※ " + (noRealFields ? "テンプレートの <<〜>> が手入力の文字だけなので" : "InDesign のデータ結合がこのテンプレートを受け付けなかったため") +
-                   "、テンプレートのコピーにスクリプトで直接差し込みました（テンプレートは変更していません）\n";
+            if (nativeErr) msg += "※ InDesign のデータ結合がこのテンプレートを受け付けなかったため、スクリプトで差し込みました\n";
             if (own.info.image) msg += "※ 画像・QR コードのフィールド " + own.info.image + " 個は差し込めません\n";
         }
-        if (retried.length && !own) msg += "※ テンプレートの見えない場所に古い <<〜>> が残っているため、空欄の列を足して結合しました\n";
         if (conv.unknown.length) msg += "置き換えられなかった <<〜>> : " + conv.unknown.join("、") + "（一覧に同じ名前のフィールドがありません）\n";
         if (conv.note) msg += "※ " + conv.note + "\n";
         msg += "要確認のデータ : " + built.warns.length + " 件\n";
@@ -2163,7 +2223,8 @@
         }
         if (fitErr) msg += "\n※ あふれの調整中にエラーが発生しました: " + fitErr.message + errorWhere(fitErr) + "\n";
         if (logFile) msg += "\nログ: " + logFile.fsName;
-        if (own) msg += "\n\n結果は " + (saved ? "保存しました: " : "まだ保存されていません（保存先の予定: ") + mdoc.fullName.fsName + (saved ? "" : "）") +
+        try { if (noteFile.exists) noteFile.remove(); } catch (e) {}     // 最後まで終わったので経過の記録は消す
+        if (own) msg += "\n\n結果は " + (saved ? "保存しました: " : "まだ保存されていません（保存先の予定: ") + (outPath ? outPath.fsName : "") + (saved ? "" : "）") +
                         "\n（中身を確認してから印刷してください）";
         else msg += "\n\n結合結果は保存されていません。確認して保存してください。" +
                "\n（あふれの自動調整は Ctrl+Z / ⌘+Z 1回で取り消せます）";
