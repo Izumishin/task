@@ -806,10 +806,17 @@
     // テンプレートのフィールド
     // ============================================================
     // 文字列中の <<名前>> を順に取り出す
+    // 山かっこの表記ゆれ（« » ≪ ≫ ＜＜ ＞＞）を << >> にそろえる
+    function normalizeBrackets(s) {
+        var F = String.fromCharCode;
+        return s.split(F(0xAB)).join("<<").split(F(0xBB)).join(">>")
+                .split(F(0x226A)).join("<<").split(F(0x226B)).join(">>")
+                .split(F(0xFF1C) + F(0xFF1C)).join("<<").split(F(0xFF1E) + F(0xFF1E)).join(">>");
+    }
+
     function scanPlaceholders(s) {
         var out = [], p = 0, a, b, name;
-        // « » は 1 文字の山かっこ。<< >> にそろえてから探す
-        s = s.split(String.fromCharCode(0xAB)).join("<<").split(String.fromCharCode(0xBB)).join(">>");
+        s = normalizeBrackets(s);
         while ((a = s.indexOf("<<", p)) >= 0) {
             b = s.indexOf(">>", a + 2);
             if (b < 0) break;
@@ -870,12 +877,22 @@
     // { names: 画面で対応づけるフィールド, used: テンプレートで実際に使われているフィールド,
     //   extra: 今のデータソースにあるが使われていないフィールド（空欄の列として出す）, alone: 〒だけの枠 }
     function templateFields(doc) {
-        var names = [], seen = {}, alone = {}, used = [], usedSeen = {}, extra = [], i, k, c;
+        var names = [], keyIdx = {}, fromText = [], alone = {}, used = [], usedSeen = {}, extra = [], i, k, c;
         var diag = { text: 0, ph: 0, phRead: 0, src: 0 };
-        function add(n) {
+        // auth: プレースホルダー・データソースの正式な名前。本文の文字（手入力の <<住所１>> など）は
+        //       空白・全角半角の違いを無視して正式な名前に寄せる
+        function add(n, auth) {
             n = str(n);
-            if (n === "" || seen["k" + n]) return;
-            seen["k" + n] = true;
+            if (n === "") return;
+            var key = "k" + normHeader(n);
+            if (keyIdx.hasOwnProperty(key)) {
+                var j = keyIdx[key];
+                if (names[j] === n || !auth) return;
+                if (fromText[j]) { names[j] = n; fromText[j] = false; return; }
+            } else {
+                keyIdx[key] = names.length;
+            }
+            fromText.push(!auth);
             names.push(n);
         }
         function use(n) {
@@ -890,9 +907,9 @@
             var txt = "";
             try { txt = str(stories[i].contents); } catch (e) { continue; }
             var found = scanPlaceholders(txt);
-            for (k = 0; k < found.length; k++) add(found[k]);
+            for (k = 0; k < found.length; k++) add(found[k], false);
             diag.text += found.length;
-            if (found.length === 1 && trimJ(txt) === "<<" + found[0] + ">>") alone["k" + found[0]] = true;
+            if (found.length === 1 && trimJ(normalizeBrackets(txt)) === "<<" + found[0] + ">>") alone["k" + normHeader(found[0])] = true;
         }
         // データ結合のプレースホルダーとして登録されているもの（表の中・画像・QR コードも含む）
         var colls = [];
@@ -902,20 +919,19 @@
         for (c = 0; c < colls.length; c++) {
             var list = placeholderNames(colls[c], diag);
             for (i = 0; i < list.length; i++) {
-                add(list[i].name);
+                add(list[i].name, true);
                 use(list[i].name);
                 if (c !== 0) continue;
                 try {
                     var st = list[i].ph.parent, len = list[i].ph.length;
-                    if (st && len && st.characters.length <= len + 1) alone["k" + list[i].name] = true;
+                    if (st && len && st.characters.length <= len + 1) alone["k" + normHeader(list[i].name)] = true;
                 } catch (e) {}
             }
         }
-        // テンプレートに設定されているデータソースの項目（データ結合パネルに並ぶもの）も対応づけの対象にする。
-        // プレースホルダーをスクリプトから読み取れない場合でも、ここから 住所・名前 などが分かる
+        // テンプレートに設定されているデータソースの項目（データ結合パネルに並ぶもの）も対応づけの対象にする
         var src = sourceFieldNames(doc);
         diag.src = src.length;
-        for (i = 0; i < src.length; i++) add(src[i]);
+        for (i = 0; i < src.length; i++) add(src[i], true);
         return { names: names, used: used, extra: extra, alone: alone, diag: diag };
     }
 
@@ -1169,7 +1185,7 @@
                 }
             }
             for (k = 0; k < fields.length; k++) {
-                if (vals[k] !== "") continue;
+                if (vals[k] !== "" || maps[k].type === "blank") continue;     // 「空欄にする」を選んだものは対象外
                 if (info[k].role === "name") rw.push("<<" + fields[k] + ">> が空です");
                 else if (info[k].role === "addr" || info[k].role === "addr1" || info[k].zip) rw.push("<<" + fields[k] + ">> が空です");
             }
@@ -1182,7 +1198,7 @@
     // 郵便番号だけが入った枠（はがきの〒枠）があればハイフンなしを既定にする
     function autoZipFormat(tmpl) {
         for (var i = 0; i < tmpl.names.length; i++) {
-            if (headerRole(normHeader(tmpl.names[i])) === "zip" && tmpl.alone["k" + tmpl.names[i]]) return 0;
+            if (headerRole(normHeader(tmpl.names[i])) === "zip" && tmpl.alone["k" + normHeader(tmpl.names[i])]) return 0;
         }
         return 1;
     }
@@ -1242,15 +1258,89 @@
     }
 
     // ============================================================
+    // 手入力の <<〜>> をデータ結合のフィールドに変換
+    //   見た目は同じでも、キーボードで打った <<住所1>> はただの文字なので結合されない。
+    //   データソースを選んだあとに、同じ名前の項目のフィールドに置き換える（テンプレート側を変更）。
+    // ============================================================
+    var GREP_TYPED = "(?:<<|＜＜|≪|«)([^<>＜＞≪≫«»\\r\\n]+)(?:>>|＞＞|≫|»)";
+
+    function overlaps(list, a0, a1) {
+        if (!list) return false;
+        for (var i = 0; i < list.length; i++) if (a0 < list[i][1] && list[i][0] < a1) return true;
+        return false;
+    }
+
+    function convertTypedPlaceholders(doc) {
+        var res = { converted: [], failed: [], note: "" }, ranges = {}, n = 0, i, ph, key, a;
+        // 本物のフィールドの位置（ここは触らない）
+        try { n = doc.dataMergeTextPlaceholders.length; } catch (e) {}
+        for (i = 0; i < n; i++) {
+            try {
+                ph = doc.dataMergeTextPlaceholders[i];
+                key = "s" + ph.parent.id;
+                a = ph.storyOffset.index;
+                if (!ranges[key]) ranges[key] = [];
+                ranges[key].push([a, a + ph.length]);
+            } catch (e) {
+                res.note = "フィールドの位置を読み取れないため、手入力の <<〜>> の変換はしませんでした";
+                return res;
+            }
+        }
+        var fmap = {}, fl, m = 0;
+        try { fl = doc.dataMergeProperties.dataMergeFields; m = fl.length; } catch (e) {}
+        for (i = 0; i < m; i++) { try { fmap["k" + normHeader(fl[i].fieldName)] = fl[i]; } catch (e) {} }
+
+        var stories = [];
+        try { stories = doc.stories.everyItem().getElements(); } catch (e) {}
+        try {
+            app.findGrepPreferences = NothingEnum.NOTHING;
+            app.findGrepPreferences.findWhat = GREP_TYPED;
+            for (var s = 0; s < stories.length; s++) {
+                var story = stories[s], hits = [];
+                try { hits = story.findGrep(); } catch (e) { continue; }
+                var rk = "s" + story.id;
+                // 後ろから処理すれば、前の位置はずれない
+                for (var h = hits.length - 1; h >= 0; h--) {
+                    var t = hits[h], a0, a1, nm, f;
+                    try {
+                        a0 = t.characters.firstItem().index;
+                        a1 = t.characters.lastItem().index + 1;
+                    } catch (e) { continue; }
+                    if (overlaps(ranges[rk], a0, a1)) continue;
+                    nm = scanPlaceholders(str(t.contents))[0] || "";
+                    f = fmap["k" + normHeader(nm)];
+                    if (!f) { res.failed.push(nm); continue; }
+                    try {
+                        // 先にフィールドを入れてから文字を消す（失敗しても文字は残る）
+                        doc.dataMergeTextPlaceholders.add(story, story.insertionPoints[a1], f);
+                        story.characters.itemByRange(a0, a1 - 1).remove();
+                        res.converted.push(nm);
+                    } catch (e) {
+                        res.failed.push(nm + "（" + e.message + "）");
+                    }
+                }
+            }
+        } catch (e) {
+            res.note = "手入力の <<〜>> の変換中にエラー: " + e.message;
+        }
+        try { app.findGrepPreferences = NothingEnum.NOTHING; } catch (e) {}
+        return res;
+    }
+
+    // ============================================================
     // データ結合の実行
     // ============================================================
-    function runMerge(doc, file, where, used) {
+    function runMerge(doc, file, where, used, conv) {
         var before = {}, i;
         for (i = 0; i < app.documents.length; i++) before["k" + app.documents[i].name] = true;
 
         var dmp = doc.dataMergeProperties;
         where.stage = "データソースの選択";
         dmp.selectDataSource(file);
+
+        where.stage = "手入力の <<〜>> の変換";
+        var cv = convertTypedPlaceholders(doc);
+        if (conv) { conv.converted = cv.converted; conv.failed = cv.failed; conv.note = cv.note; }
 
         // テンプレートのフィールドがすべてデータ側にあるか、結合の前に確かめる
         where.stage = "フィールドの照合";
@@ -1503,7 +1593,26 @@
             dd.preferredSize.width = 360;
             dds.push(dd);
             choices.push([]);
+            // テンプレートで実際に使われているフィールドは消せない（消すと結合でエラーになる）
+            if (indexOfArr(tmpl.used, name) < 0) {
+                var bx = gf.add("button", undefined, "×");
+                bx.preferredSize = [28, 24];
+                bx.helpTip = "この行を一覧から外します";
+                bx.onClick = function () { removeRow(gf, dd); };
+            } else {
+                gf.add("statictext", undefined, "").preferredSize.width = 28;
+            }
             return dd;
+        }
+        function removeRow(gf, dd) {
+            var j = indexOfArr(dds, dd);
+            if (j < 0) return;
+            fields.splice(j, 1);
+            dds.splice(j, 1);
+            choices.splice(j, 1);
+            gRows.remove(gf);
+            w.layout.layout(true);
+            rebuild();
         }
         for (k = 0; k < fields.length; k++) addRow(fields[k]);
         var gAdd = p2.add("group");
@@ -1783,11 +1892,11 @@
         }
 
         // データ結合（InDesign の機能をそのまま使う）
-        var where = { stage: "" }, mdoc = null;
+        var where = { stage: "" }, mdoc = null, conv = { converted: [], failed: [], note: "" };
         var oldUIL = app.scriptPreferences.userInteractionLevel;
         try {
             app.scriptPreferences.userInteractionLevel = UserInteractionLevels.INTERACT_WITH_ALL;
-            mdoc = runMerge(doc, mergeFile, where, tmpl.used);
+            mdoc = runMerge(doc, mergeFile, where, tmpl.used, conv);
         } catch (e) {
             app.scriptPreferences.userInteractionLevel = oldUIL;
             var detail = "";
@@ -1838,6 +1947,9 @@
             "[フィールドの対応]"];
         for (var k = 0; k < tmpl.names.length; k++) lines.push(showName(tmpl.names[k]) + " ← " + mapLabel(res.maps[k], res.header));
         for (k = 0; k < tmpl.extra.length; k++) lines.push(showName(tmpl.extra[k]) + " ← （テンプレートで未使用のため空欄）");
+        lines.push("", "[手入力の <<〜>> の変換] " + conv.converted.length + " 個" + (conv.note ? "（" + conv.note + "）" : ""));
+        for (k = 0; k < conv.converted.length; k++) lines.push("変換: <<" + conv.converted[k] + ">>");
+        for (k = 0; k < conv.failed.length; k++) lines.push("変換できず: <<" + conv.failed[k] + ">>（同じ名前の項目がありません）");
         lines.push("", "[要確認のデータ] " + built.warns.length + " 件");
         lines = lines.concat(built.warns);
         lines.push("", "[文字があふれた枠] 自動調整 " + fit.fitted + " 枠 / 入りきらない " + fit.over + " 枠");
@@ -1850,6 +1962,12 @@
         if (fit.over) {
             msg += "入りきらない枠 : " + fit.over + " 枠（ページ " +
                    fit.overPages.slice(0, 15).join(", ") + (fit.overPages.length > 15 ? " ほか" : "") + "）\n";
+        }
+        if (conv.converted.length) {
+            msg += "手入力の <<〜>> をフィールドに変換 : " + conv.converted.length + " 個（テンプレートを保存すると次回からそのまま使えます）\n";
+        }
+        if (conv.failed.length) {
+            msg += "変換できなかった <<〜>> : " + conv.failed.join("、") + "（同じ名前の項目がありません）\n";
         }
         msg += "要確認のデータ : " + built.warns.length + " 件\n";
         if (built.warns.length) {
