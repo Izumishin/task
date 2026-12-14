@@ -291,9 +291,19 @@ function main() {
     }
     if (!records.length) { alert("選んだシートにデータがありません。"); return; }
 
+    // 要確認レイヤーと赤は、流し込みの前に用意しておく
+    // （流し込みの処理の中で作ると、赤枠を作るときに「有効な親が見つかりません」になることがある）
+    var layer = getCheckLayer(doc), red = getRed(doc);
     var result;
-    app.doScript(function () { result = build(doc, records); },
-        ScriptLanguage.JAVASCRIPT, undefined, UndoModes.FAST_ENTIRE_SCRIPT, "封筒宛名 自動組版");
+    try {
+        app.doScript(function () { result = build(doc, records, layer, red); },
+            ScriptLanguage.JAVASCRIPT, undefined, UndoModes.ENTIRE_SCRIPT, "封筒宛名 自動組版");
+    } catch (e) {
+        app.scriptPreferences.enableRedraw = true;
+        alert("流し込みの途中でエラーが発生しました。\n\n" + e.message + "\n（" + (e.line ? e.line + " 行目・" : "") + buildStage + "）\n\n" +
+              "Ctrl+Z（⌘+Z）1回で、流し込み前の状態に戻せます。");
+        return;
+    }
 
     // チェックリスト書き出し
     var names = [];
@@ -387,16 +397,16 @@ function textFramesOf(page) {
 
 // ================= 組版 =================
 var mismatch = 0;      // 照合で食い違ったページ数
-function build(doc, records) {
+var buildStage = "";   // エラー表示用：どこまで進んだか
+function build(doc, records, layer, red) {
     app.scriptPreferences.enableRedraw = false;
     var tpl = doc.pages[0];
-    var layer = getCheckLayer(doc);
-    var red = getRed(doc);
     var problems = [];
     mismatch = 0;
 
     for (var i = 0; i < records.length; i++) {
         var rec = records[i];
+        buildStage = (i + 1) + " 件目（シート「" + rec.sheet + "」" + rec.row + " 行目）";
         var pg = tpl.duplicate(LocationOptions.AT_END);
         var frames = textFramesOf(pg);
         var notes = rec.notes.slice(0);
@@ -411,7 +421,9 @@ function build(doc, records) {
             if (!res.ok) notes.push(label + "：枠に収まりきらない");
             else if (res.minScale < CONFIG.warnScale) notes.push(label + "：強めに詰めています（" + res.minScale + "%）");
             if (res.sizeDown) notes.push(label + "：文字サイズを下げています");
-            if (!res.ok || res.minScale < CONFIG.warnScale || res.sizeDown) markFrame(pg, frames[f], layer, red);
+            if (!res.ok || res.minScale < CONFIG.warnScale || res.sizeDown) {
+                if (!markFrame(pg, frames[f], layer, red)) notes.push(label + "：（赤枠を付けられませんでした）");
+            }
         }
         var vn = verifyPage(pg, rec, usedKeys);
         if (vn.length) {
@@ -580,10 +592,23 @@ function getRed(doc) {
     if (!c.isValid) c = doc.colors.add({ name: "要確認_赤", model: ColorModel.PROCESS, space: ColorSpace.CMYK, colorValue: [0, 100, 100, 0] });
     return c;
 }
+// 赤枠を付ける。付けられなくても処理は止めない（false を返す）
 function markFrame(pg, frame, layer, red) {
     var b = frame.geometricBounds, m = 1.5;
-    pg.rectangles.add(layer, LocationOptions.AT_END, undefined, {
+    var props = {
         geometricBounds: [b[0] - m, b[1] - m, b[2] + m, b[3] + m],
         strokeColor: red, strokeWeight: 2, fillColor: "None"
-    });
+    };
+    try {
+        var r = pg.rectangles.add(layer);
+        r.properties = props;
+        return true;
+    } catch (e) {}
+    try {
+        var r2 = pg.rectangles.add();      // 要確認レイヤーに作れないときは、今のレイヤーに作る
+        r2.properties = props;
+        try { r2.itemLayer = layer; } catch (e2) {}
+        return true;
+    } catch (e3) {}
+    return false;
 }
