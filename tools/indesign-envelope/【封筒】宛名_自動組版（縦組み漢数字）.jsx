@@ -80,6 +80,10 @@ function normalizeCommon(s) {
 function convAddress(s) {
     s = digitsToKanji(normalizeCommon(s));
     s = s.replace(/([〇一二三四五六七八九])[\-‐‑‒–—―−－ー]+(?=[〇一二三四五六七八九])/g, "$1―");
+    // 残った半角ハイフン（「二一－Ｋ」など）は縦組みで小さく横向きになるので「―」に（小文字の英単語の中は除く）
+    s = s.replace(/-+/g, function (m, pos, str) {
+        return (/[a-z]/.test(str.charAt(pos - 1)) && /[a-z]/.test(str.charAt(pos + m.length))) ? m : "―";
+    });
     return s;
 }
 function convText(s) { return digitsToKanji(normalizeCommon(s)); }
@@ -112,7 +116,7 @@ function convName(raw) {
     if (a.length <= PART && b.length <= PART) return { text: padPart(a) + SP + padPart(b), note: null };
     var gap = JIDORI - a.length - b.length;
     if (gap >= 1) return { text: parts[0] + new Array(gap + 1).join(SP) + parts[1], note: null };
-    return { text: parts[0] + SP + parts[1], note: null };   // 7字超え → 平体で収める
+    return { text: parts[0] + SP + parts[1], note: "氏名：7字を超えるため字取りしていません（「様」と重なっていないか確認）" };
 }
 
 // ---- 住所の改行 ----
@@ -484,7 +488,11 @@ function build(doc, records, layer, red) {
             if (!res.ok) notes.push(label + "：枠に収まりきらない");
             else if (res.minScale < CONFIG.warnScale) notes.push(label + "：強めに詰めています（" + res.minScale + "%）");
             if (res.sizeDown) notes.push(label + "：文字サイズを下げています");
-            if (!res.ok || res.minScale < CONFIG.warnScale || res.sizeDown) {
+            var nameWarn = false;      // 字取りできなかった氏名は、「様」と重なることがあるので赤枠を付ける
+            for (var kk = 0; kk < fr.keys.length; kk++) if (roleOf(fr.keys[kk]) == "name") {
+                for (var nn = 0; nn < rec.notes.length; nn++) if (rec.notes[nn].indexOf("氏名：") == 0) nameWarn = true;
+            }
+            if (!res.ok || res.minScale < CONFIG.warnScale || res.sizeDown || nameWarn) {
                 if (!markFrame(pg, frames[f], layer, red)) notes.push(label + "：（赤枠を付けられませんでした）");
             }
         }
