@@ -269,8 +269,14 @@ function main() {
             var row = sh.table[r];
             if (isEmptyRow(row)) continue;
             var rec = { sheet: sh.name, row: r + 1, val: {}, notes: [], addr2Key: tplHasAddr2 ? null : addr2Key };
+            var tplUse = {};
+            for (var u = 0; u < tplKeys.length; u++) tplUse[tplKeys[u]] = true;
+            if (rec.addr2Key) tplUse[rec.addr2Key] = true;
             for (var c = 0; c < headers.length; c++) {
                 var raw = (row[c] === undefined) ? "" : row[c], key = headers[c], role = roleOf(key);
+                // テンプレートで使っていない列（管理番号・電話番号など）は、要確認の対象にしない
+                var used = !!tplUse[key];
+                var before = rec.notes.length;
                 rec.notes = rec.notes.concat(checkChars(raw, key));
                 if (role == "zip") {
                     rec.val[key] = convZip(raw);
@@ -285,6 +291,7 @@ function main() {
                     rec.val[key] = convText(raw);
                     if (/[0-9０-９]{2,}/.test(raw)) rec.notes.push(key + "：2桁以上の数字あり（「二一」→「二十一」などの確認）");
                 }
+                if (!used) rec.notes.length = before;
             }
             records.push(rec);
         }
@@ -318,9 +325,21 @@ function main() {
     rep.encoding = "UTF-8"; rep.lineFeed = "Windows";
     rep.open("w"); rep.write("﻿" + lines.join("\n")); rep.close();
 
+    // 要確認の内訳（理由ごとのページ数）
+    var kinds = [["収まりきらない", "枠に収まりきらない"], ["強めに詰め", "強めに詰めている"], ["文字サイズを下げ", "文字サイズを下げた"],
+                 ["照合：", "Excel と食い違い"], ["氏名：", "氏名の字取りなし"], ["郵便番号", "郵便番号の桁"], ["2桁以上の数字", "2桁以上の数字"],
+                 ["機種依存", "機種依存文字・外字"], ["「？」", "「？」あり"]];
+    var bd = [];
+    for (var kk = 0; kk < kinds.length; kk++) {
+        var cnt = 0;
+        for (i = 0; i < result.length; i++) {
+            for (n = 0; n < result[i].notes.length; n++) if (result[i].notes[n].indexOf(kinds[kk][0]) >= 0) { cnt++; break; }
+        }
+        if (cnt) bd.push("　・" + kinds[kk][1] + "：" + cnt + "ページ");
+    }
     alert("完了しました。\n作成：" + records.length + "件\n" +
         (mismatch ? "■ Excel と食い違うページ：" + mismatch + "ページ（必ず確認してください）\n" : "Excel との照合：すべて一致\n") +
-        "要確認：" + result.length + "ページ（赤枠＋チェックリスト）\n\n" + rep.fsName +
+        "要確認：" + result.length + "ページ（赤枠＋チェックリスト）\n" + (bd.length ? bd.join("\n") + "\n" : "") + "\n" + rep.fsName +
         "\n\n※ 名前を付けて保存してください（テンプレートを上書きしないよう注意）");
     rep.execute();
 }
