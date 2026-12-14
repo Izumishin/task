@@ -9,6 +9,8 @@
   ・はみ出し／2行になった行を自動で詰める（行方向に詰める → 文字サイズ縮小）
   ・直しきれないページは赤枠（印刷されないレイヤー）＋チェックリストで知らせる
   ・流し込み後、各ページに Excel の値がそのまま入っているかを照合（食い違いは赤枠＋チェックリスト）
+  ・住所の中の全角スペースで改行（番地まで／建物名・会社名・気付…）。2行目以降は字下げし、入るなら1行にまとめる
+  ・郵便番号が7桁でない行（シート下の集計表・メモなど）は宛名にしない（飛ばした行はチェックリストに記録）
 
   【テンプレートの準備】
   1ページだけのドキュメントにして、各テキストフレームに
@@ -24,7 +26,9 @@ var CONFIG = {
     warnScale: 80,          // これより強く詰めたら「要確認」に入れる(%)
     sizeStep: 0.5,          // 文字サイズを下げる刻み(pt)
     minSizeRatio: 0.8,      // 文字サイズの下限（元のサイズに対する比率）
-    addr2IndentChars: 2,    // 住所2を自動で入れるときの字下げ（文字数）
+    addr2IndentChars: 2,    // 住所2・2行目以降の住所の字下げ（文字数）
+    splitAddress: true,     // 住所の中の全角スペースで改行する（番地までが1行目。2行目以降は、つなげて1行に入るならつなげる）
+    skipNoZip: true,        // 郵便番号が7桁でない行は宛名ではない（集計表・メモなど）として飛ばす
     removeTemplatePage: true
 };
 
@@ -109,6 +113,37 @@ function convName(raw) {
     var gap = JIDORI - a.length - b.length;
     if (gap >= 1) return { text: parts[0] + new Array(gap + 1).join(SP) + parts[1], note: null };
     return { text: parts[0] + SP + parts[1], note: null };   // 7字超え → 平体で収める
+}
+
+// ---- 住所の改行 ----
+// 全角スペースの位置で改行する。番地（数字）が出てくるまでは1行目につなげておく
+// （「東京都　千代田区…」のように県と市の間に空白があっても1行目が県名だけにならないように）
+function splitAddressLines(v) {
+    var segs = v.split("　"), out = [], first = "", i = 0;
+    for (var k = segs.length - 1; k >= 0; k--) if (segs[k] === "") segs.splice(k, 1);
+    if (segs.length <= 1) return segs.join("");
+    first = segs[0];
+    while (!/[〇一二三四五六七八九―]/.test(first) && i + 1 < segs.length) { i++; first += "　" + segs[i]; }
+    out.push(first);
+    for (i = i + 1; i < segs.length; i++) out.push(segs[i]);
+    return out.join("\r");
+}
+
+// 宛名ではない行の理由（宛名なら ""）
+function notAddressRow(rec, tplKeys) {
+    if (!CONFIG.skipNoZip) return "";
+    var zipKey = null, addr = "", k;
+    for (k = 0; k < tplKeys.length; k++) {
+        var role = roleOf(tplKeys[k]), v = rec.val[tplKeys[k]];
+        if (role == "zip" && !zipKey) zipKey = tplKeys[k];
+        if ((role == "addr1" || role == "addr2") && v) addr += v;
+    }
+    if (zipKey) {
+        var z = rec.val[zipKey] || "";
+        if (z.length != 7) return "郵便番号が7桁ではない（" + (z === "" ? "空" : z) + "）ため飛ばしました";
+        return "";
+    }
+    return addr === "" ? "住所が空のため飛ばしました" : "";
 }
 
 // ================= 見出しの扱い =================
@@ -260,7 +295,7 @@ function main() {
     if (!useSheets.length) { alert("シートが選ばれていません。"); return; }
 
     // レコード作成（ここで置き換えを全部済ませる）
-    var records = [];
+    var records = [], skipped = [];
     for (i = 0; i < useSheets.length; i++) {
         var sh = useSheets[i], headers = sh.headers, addr2Key = null;
         for (var h = 0; h < headers.length; h++) if (roleOf(headers[h]) == "addr2") addr2Key = headers[h];
@@ -286,17 +321,20 @@ function main() {
                     rec.val[key] = nm.text;
                     if (nm.note) rec.notes.push(nm.note);
                 } else if (role == "addr1" || role == "addr2") {
-                    rec.val[key] = convAddress(raw);
+                    rec.val[key] = CONFIG.splitAddress ? splitAddressLines(convAddress(raw)) : convAddress(raw);
                 } else {
                     rec.val[key] = convText(raw);
                     if (/[0-9０-９]{2,}/.test(raw)) rec.notes.push(key + "：2桁以上の数字あり（「二一」→「二十一」などの確認）");
                 }
                 if (!used) rec.notes.length = before;
             }
+            // 宛名ではない行（シートの下の集計表・メモなど）は飛ばす
+            var why = notAddressRow(rec, tplKeys);
+            if (why) { skipped.push("シート「" + sh.name + "」" + (r + 1) + " 行目：" + why); continue; }
             records.push(rec);
         }
     }
-    if (!records.length) { alert("選んだシートにデータがありません。"); return; }
+    if (!records.length) { alert("選んだシートにデータがありません。" + (skipped.length ? "\n（郵便番号が7桁でない行を " + skipped.length + " 行飛ばしました）" : "")); return; }
 
     // 要確認レイヤーと赤は、流し込みの前に用意しておく
     // （流し込みの処理の中で作ると、赤枠を作るときに「有効な親が見つかりません」になることがある）
@@ -317,6 +355,11 @@ function main() {
     for (i = 0; i < useSheets.length; i++) names.push(useSheets[i].name + "（" + useSheets[i].count + "件）");
     var lines = ["封筒宛名 チェックリスト", "Excel：" + xls.fsName, "シート：" + names.join("、"),
         "作成：" + records.length + "件 ／ 要確認：" + result.length + "ページ ／ Excel との照合で食い違い：" + mismatch + "ページ", ""];
+    if (skipped.length) {
+        lines.push("■ 宛名にしなかった行（" + skipped.length + " 行）");
+        for (i = 0; i < skipped.length; i++) lines.push("　・" + skipped[i]);
+        lines.push("");
+    }
     for (i = 0; i < result.length; i++) {
         lines.push("■ " + result[i].page + "ページ（シート「" + result[i].sheet + "」" + result[i].row + "行目）");
         for (var n = 0; n < result[i].notes.length; n++) lines.push("　・" + result[i].notes[n]);
@@ -339,6 +382,7 @@ function main() {
     }
     alert("完了しました。\n作成：" + records.length + "件\n" +
         (mismatch ? "■ Excel と食い違うページ：" + mismatch + "ページ（必ず確認してください）\n" : "Excel との照合：すべて一致\n") +
+        (skipped.length ? "宛名にしなかった行：" + skipped.length + " 行（郵便番号が7桁でない。集計表・メモなど。チェックリスト参照）\n" : "") +
         "要確認：" + result.length + "ページ（赤枠＋チェックリスト）\n" + (bd.length ? bd.join("\n") + "\n" : "") + "\n" + rep.fsName +
         "\n\n※ 名前を付けて保存してください（テンプレートを上書きしないよう注意）");
     rep.execute();
@@ -376,7 +420,7 @@ function parseTSV(s) {
 function checkChars(raw, colName) {
     var notes = [];
     if (/[?？]/.test(raw)) notes.push(colName + "：「？」あり（文字化けの疑い）");
-    var m = raw.match(/[豈-﫿㐀-䶿\uD800-\uDBFF①-⓿㈀-㏿]/g);
+    var m = raw.match(/[豈-﫿㐀-䶿\uD800-\uDBFF①-⓿㈀-㏿\uE000-\uF8FF]/g);
     if (m) notes.push(colName + "：機種依存文字・外字の可能性「" + m.join("") + "」");
     return notes;
 }
@@ -479,22 +523,43 @@ function fillFrame(frame, rec) {
 
         if (v === "") {
             removePlaceholder(host, ph);
-        } else if (rec.addr2Key && roleOf(key) == "addr1" && rec.val[rec.addr2Key]) {
-            // <<住所2>> がテンプレートにない場合：住所1の次の行に字下げで追加
-            var start = ph.index, a2 = rec.val[rec.addr2Key];
-            ph.contents = v + "\r" + a2;
-            var p2 = host.characters.item(start + v.length + 1).paragraphs[0];
-            p2.firstLineIndent = 0;
-            p2.leftIndent = p2.characters[0].pointSize * CONFIG.addr2IndentChars;
-            keys.push(rec.addr2Key);
         } else {
-            ph.contents = v;
+            var ins = v;
+            // <<住所2>> がテンプレートにない場合：住所1の次の行に字下げで追加
+            if (rec.addr2Key && roleOf(key) == "addr1" && rec.val[rec.addr2Key]) {
+                ins = v + "\r" + rec.val[rec.addr2Key];
+                keys.push(rec.addr2Key);
+            }
+            var start = ph.index;
+            ph.contents = ins;
+            if (ins.indexOf("\r") >= 0) layoutAddressLines(host, start, ins);
         }
         i--;
         if (i >= 0) { found = findPh(story); if (found.length <= i) break; }
     }
     return { label: labels.join("・"), keys: keys };
 }
+// 改行を含む住所：2行目以降を字下げし、2行目以降どうしは、つなげて1行に入るならつなげる
+function indentPara(p) {
+    p.firstLineIndent = 0;
+    p.leftIndent = p.characters[0].pointSize * CONFIG.addr2IndentChars;
+}
+function layoutAddressLines(host, start, ins) {
+    var brk = [], j, t;
+    for (j = 0; j < ins.length; j++) if (ins.charAt(j) == "\r") brk.push(start + j);
+    for (t = 0; t < brk.length; t++) indentPara(host.characters.item(brk[t] + 1).paragraphs[0]);
+    // 1本目の改行（番地のあと）はそのまま。2本目以降は、全角スペースに戻しても1行に収まるなら戻す
+    for (t = 1; t < brk.length; t++) {
+        host.characters.item(brk[t]).contents = "　";          // 文字数は同じなので位置はずれない
+        var para = host.characters.item(brk[t]).paragraphs[0], two = false;
+        try { two = para.lines.length > 1; } catch (e) {}
+        if (two) {
+            host.characters.item(brk[t]).contents = "\r";
+            indentPara(host.characters.item(brk[t] + 1).paragraphs[0]);
+        }
+    }
+}
+
 // 空欄のとき：その行が差し込み文字だけなら行ごと消す（host はストーリーか表のセル）
 function removePlaceholder(host, ph) {
     var para = ph.paragraphs[0];
@@ -525,6 +590,7 @@ function pageText(pg) {
     }
     return out.join("\n");
 }
+function squeeze(s) { return String(s).replace(/[\r\n\s　]/g, ""); }
 function verifyPage(pg, rec, keys) {
     var text = pageText(pg), notes = [], seen = {};
     for (var i = 0; i < keys.length; i++) {
@@ -532,7 +598,8 @@ function verifyPage(pg, rec, keys) {
         if (seen["k" + k] || v === undefined || v === "") continue;
         seen["k" + k] = true;
         // 住所1の次の行に住所2を足したときは、改行をはさんで入っている
-        if (text.indexOf(v) < 0) notes.push("照合：" + k + "「" + v + "」がページにそのまま入っていません");
+        // 住所の改行は、1行にまとめたときに全角スペースに戻るので、改行・空白の違いは無視して比べる
+        if (squeeze(text).indexOf(squeeze(v)) < 0) notes.push("照合：" + k + "「" + v.replace(/\r/g, "／") + "」がページにそのまま入っていません");
     }
     if (/<<|>>/.test(text)) notes.push("照合：<<〜>> が残っています");
     return notes;
