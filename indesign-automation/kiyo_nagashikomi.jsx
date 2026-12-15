@@ -1726,6 +1726,8 @@ function parseDocxBody(xml, styles, collectNotes, onProgress, numbering) {
   // 本文の段落に置いた文字ボックス (テキストボックス) の中身: 読んでいる間は、付いている段落を
   // boxSave にしまっておき、中身の段落は boxBlocks にためる。付いている段落の直後に入れる
   var boxSave = null, boxBlocks = null, boxNo = 0, pendingBoxes = [];
+  // 文字ボックスと画像をまとめた図形 (表題の文字ボックス＋表・図の画像)。画像は表題の後ろに入れる
+  var drawCtx = null;
   // 段落の囲み罫 (罫線で囲んだ段落)。続いている囲みの段落は1つのボックスにまとめる
   var inPBdr = 0, pBoxNo = 0, lastPBox = 0, rprChange = 0;
   // フィールド (w:fldChar の begin〜end)。EQ フィールドは命令を読んで、ルビ・縦中横の文字を取り出す
@@ -1879,6 +1881,19 @@ function parseDocxBody(xml, styles, collectNotes, onProgress, numbering) {
           boxSave = null; boxBlocks = null;
         }
       }
+      else if (name === "w:drawing" && drawCtx !== null && fallback === 0 && txbx === 0) {
+        drawCtx.depth--;
+        if (drawCtx.depth === 0) {
+          if (boxNo > drawCtx.box0 && drawCtx.imgs.length > 0) {
+            var gi;
+            for (gi = 0; gi < drawCtx.imgs.length; gi++) {
+              pendingBoxes.push({ type: "p", text: "", styleId: "", level: 0, refs: [], image: drawCtx.imgs[gi], fmt: [], numId: null, ilvl: null, box: boxNo, groupImg: true });
+            }
+            if (para !== null) para.image = drawCtx.img0;
+          }
+          drawCtx = null;
+        }
+      }
       else if (fallback > 0 || txbx > 0) continue;
       else if (name === "w:p") flushPara();
       else if (name === "w:tc") {
@@ -1949,6 +1964,13 @@ function parseDocxBody(xml, styles, collectNotes, onProgress, numbering) {
       continue;
     }
     if (fallback > 0 || txbx > 0) continue;
+    if (name === "w:drawing") {
+      if (!selfClose) {
+        if (drawCtx !== null) drawCtx.depth++;
+        else if (boxSave === null && para !== null && cell === null && tbl === null && !collectNotes) drawCtx = { depth: 1, box0: boxNo, imgs: [], img0: para.image };
+      }
+      continue;
+    }
     // フィールドの命令の文字 (EQ フィールドのルビなど)。開いているフィールドの命令につなげる
     if (name === "w:instrText") {
       if (selfClose) continue;
@@ -2100,7 +2122,11 @@ function parseDocxBody(xml, styles, collectNotes, onProgress, numbering) {
       para.refs.push({ pos: para.text.length, kind: name === "w:endnoteReference" ? "endnote" : "footnote", id: xmlAttr(tag, "w:id"), sup: rsup });
       continue;
     }
-    if (name === "a:blip") { para.image = xmlAttr(tag, "r:embed"); continue; }
+    if (name === "a:blip") {
+      if (drawCtx !== null && boxSave === null) drawCtx.imgs.push(xmlAttr(tag, "r:embed"));
+      para.image = xmlAttr(tag, "r:embed");
+      continue;
+    }
     if (name === "v:imagedata") { para.image = xmlAttr(tag, "r:id"); continue; }
   }
   flushPara();
@@ -2150,7 +2176,336 @@ function _relOfType(list, suffix) {
   return null;
 }
 
-function readDocxParts(getText, onProgress) {
+// ------------------------------------------------------------
+// 表を「図 (EMF)」として貼った原稿 (Excel の表を図として貼り付けたものなど) から、表を組み立てる。
+// EMF の中には、文字とその位置 (とセルの範囲) が残っているので、位置から行と列を割り出す
+// ------------------------------------------------------------
+function _u32(s, o) {
+  return (s.charCodeAt(o) & 255) + (s.charCodeAt(o + 1) & 255) * 256 + (s.charCodeAt(o + 2) & 255) * 65536 + (s.charCodeAt(o + 3) & 255) * 16777216;
+}
+function _i32(s, o) { var v = _u32(s, o); return v >= 2147483648 ? v - 4294967296 : v; }
+
+// EMF の文字の一覧: [{ x0, y0, x1, y1, s, clip:[l,t,r,b]|null, idx }] / EMF でなければ null
+function emfTextRuns(bin) {
+  var n = bin ? bin.length : 0, runs = [], off = 0, t, sz, clip = null, stack = [], k;
+  var align = 0, fonts = {}, fontH = 0, guard = 0;
+  if (n < 88 || _u32(bin, 0) !== 1 || bin.substring(40, 44) !== " EMF") return null;
+  while (off + 8 <= n && guard++ < 2000000) {
+    t = _u32(bin, off); sz = _u32(bin, off + 4);
+    if (sz < 8 || off + sz > n) break;
+    if (t === 14) break;                                   // EOF
+    if (t === 33) stack.push(clip);                        // SAVEDC
+    else if (t === 34) {                                   // RESTOREDC
+      var rel = _i32(bin, off + 8), cnt = rel < 0 ? -rel : 1;
+      for (k = 0; k < cnt && stack.length > 0; k++) clip = stack.pop();
+    } else if (t === 30 && sz >= 24) {                     // INTERSECTCLIPRECT
+      var c = [_i32(bin, off + 8), _i32(bin, off + 12), _i32(bin, off + 16), _i32(bin, off + 20)];
+      clip = clip === null ? c : [Math.max(clip[0], c[0]), Math.max(clip[1], c[1]), Math.min(clip[2], c[2]), Math.min(clip[3], c[3])];
+    } else if (t === 75 && sz >= 16) {                     // EXTSELECTCLIPRGN (RGN_COPY で空 = 切り抜きを外す)
+      if (_u32(bin, off + 8) === 0 && _u32(bin, off + 12) === 5) clip = null;
+    } else if (t === 22) align = _u32(bin, off + 8);       // SETTEXTALIGN
+    else if (t === 82 && sz >= 16) fonts["f" + _u32(bin, off + 8)] = Math.abs(_i32(bin, off + 12));   // EXTCREATEFONTINDIRECTW
+    else if (t === 37) { var fh = fonts["f" + _u32(bin, off + 8)]; if (fh !== undefined) fontH = fh; }  // SELECTOBJECT
+    else if (t === 84 && sz >= 76) {                       // EXTTEXTOUTW
+      var nc = _u32(bin, off + 44), os = _u32(bin, off + 48), s = "", q, ch;
+      if (os + nc * 2 > sz) { off += sz; continue; }
+      for (q = 0; q < nc; q++) {
+        ch = (bin.charCodeAt(off + os + q * 2) & 255) + (bin.charCodeAt(off + os + q * 2 + 1) & 255) * 256;
+        if (ch >= 32) s += String.fromCharCode(ch);
+      }
+      if (s.replace(/[\s　]/g, "") !== "") {
+        var b0 = _i32(bin, off + 8), b1 = _i32(bin, off + 12), b2 = _i32(bin, off + 16), b3 = _i32(bin, off + 20);
+        if (b2 < b0 || b3 < b1) {
+          // 文字の範囲が記録されていない: 基準点と文字送りから見積もる
+          var x = _i32(bin, off + 36), y = _i32(bin, off + 40), odx = _u32(bin, off + 72), w = 0, h = fontH || 10;
+          if (odx > 0 && odx + nc * 4 <= sz) { for (q = 0; q < nc; q++) w += _i32(bin, off + odx + q * 4); }
+          else w = nc * h;
+          if ((align & 6) === 6) x -= w / 2; else if (align & 2) x -= w;
+          if ((align & 24) === 24) y -= h * 0.8; else if (align & 8) y -= h;
+          b0 = x; b1 = y; b2 = x + w; b3 = y + h;
+        }
+        runs.push({ x0: b0, y0: b1, x1: b2, y1: b3, s: s, clip: clip, idx: runs.length });
+      }
+    }
+    off += sz;
+  }
+  return runs;
+}
+
+function _sqEdges(list, tol) {
+  list.sort(function (a, b) { return a - b; });
+  var out = [], i;
+  for (i = 0; i < list.length; i++) if (out.length === 0 || list[i] - out[out.length - 1] > tol) out.push(list[i]);
+  return out;
+}
+function _bandOf(edges, y) {
+  var i;
+  for (i = edges.length - 2; i >= 0; i--) if (y >= edges[i]) return i;
+  return 0;
+}
+var RE_EMF_NUMLINE = /^[\s　\d０-９.．,，%％()（）\-－−+＋<>＜＞≦≧±=＝]+$/;
+var RE_EMF_NOTE = /^(注|※|＊|\*|†|‡|[¹²³⁰-⁹]|出典|出所|資料|備考|Note|Source|（注|\(注)/;
+
+// EMF から表を作る。戻り値: { rows:[[文字]], merges:[{r,c,rs,cs}], widths:[], unit:"", notes:[] } / 表でなければ null
+function emfToTable(bin) {
+  var runs = emfTextRuns(bin), i, j, k, r;
+  if (!runs || runs.length < 4) return null;
+  var minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9, hs = [];
+  for (i = 0; i < runs.length; i++) {
+    r = runs[i];
+    if (r.x0 < minX) minX = r.x0; if (r.x1 > maxX) maxX = r.x1;
+    if (r.y0 < minY) minY = r.y0; if (r.y1 > maxY) maxY = r.y1;
+    hs.push(r.y1 - r.y0);
+  }
+  hs.sort(function (a, b) { return a - b; });
+  var H = Math.max(1, hs[Math.floor(hs.length / 2)]), W = maxX - minX, TH = maxY - minY, tol = Math.max(1, H * 0.15);
+  if (W <= 0 || TH <= 0) return null;
+  // 1) 行: セルの切り抜きの上下 (あれば) か、文字の行の上下
+  function useClip(rr) {
+    var c = rr.clip;
+    if (!c) return false;
+    var cy = (rr.y0 + rr.y1) / 2;
+    return c[3] - c[1] < TH * 0.6 && cy >= c[1] - tol && cy <= c[3] + tol;
+  }
+  var ys = [];
+  for (i = 0; i < runs.length; i++) {
+    r = runs[i];
+    if (useClip(r)) { ys.push(r.clip[1]); ys.push(r.clip[3] + 1); }
+  }
+  // 切り抜きのない文字は、行ごとに帯を作る
+  for (i = 0; i < runs.length; i++) {
+    r = runs[i];
+    if (useClip(r)) continue;
+    var inside = false;
+    for (j = 0; j + 1 < ys.length; j += 2) if ((r.y0 + r.y1) / 2 >= ys[j] && (r.y0 + r.y1) / 2 < ys[j + 1]) { inside = true; break; }
+    if (!inside) { ys.push(r.y0 - tol); ys.push(r.y1 + tol); }
+  }
+  var yE = _sqEdges(ys, Math.max(2, H * 0.2));
+  if (yE.length < 2) return null;
+  for (i = 0; i < runs.length; i++) {
+    r = runs[i];
+    if (useClip(r)) {
+      r.row = _bandOf(yE, r.clip[1] + tol);
+      r.rs = Math.max(1, _bandOf(yE, r.clip[3] - tol) - r.row + 1);
+    } else { r.row = _bandOf(yE, (r.y0 + r.y1) / 2); r.rs = 1; }
+  }
+  // 2) 行の中の文字の並び (上下に重なる文字) と、ひとかたまりの文字 (間が空いていない文字)
+  var segs = [], byRow = {};
+  for (i = 0; i < runs.length; i++) { k = "r" + runs[i].row; if (!byRow[k]) byRow[k] = []; byRow[k].push(runs[i]); }
+  var gapT = Math.max(3, H * 0.4);
+  for (k in byRow) if (byRow.hasOwnProperty(k)) {
+    var list = byRow[k], lines = [];
+    for (i = 0; i < list.length; i++) {
+      r = list[i];
+      // 同じ行の文字: 行の最初の文字と、高さの半分以上重なる (広げた範囲で比べると、上下の段がつながってしまう)
+      var L = null;
+      for (j = 0; j < lines.length; j++) {
+        var ov = Math.min(r.y1, lines[j].s1) - Math.max(r.y0, lines[j].s0);
+        if (ov >= 0.5 * Math.min(r.y1 - r.y0, lines[j].s1 - lines[j].s0)) { L = lines[j]; break; }
+      }
+      if (L === null) { L = { y0: r.y0, y1: r.y1, s0: r.y0, s1: r.y1, runs: [] }; lines.push(L); }
+      L.runs.push(r);
+      if (r.y0 < L.y0) L.y0 = r.y0; if (r.y1 > L.y1) L.y1 = r.y1;
+    }
+    for (j = 0; j < lines.length; j++) {
+      var lr = lines[j].runs;
+      lr.sort(function (a, b) { return (a.x0 - b.x0) || (a.idx - b.idx); });
+      var sg = null;
+      for (i = 0; i < lr.length; i++) {
+        if (sg !== null && lr[i].x0 - sg.x1 <= gapT && lr[i].rs === sg.rs) {
+          sg.s += lr[i].s; if (lr[i].x1 > sg.x1) sg.x1 = lr[i].x1;
+        } else {
+          sg = { x0: lr[i].x0, x1: lr[i].x1, s: lr[i].s, row: lr[i].row, rs: lr[i].rs, top: lines[j].y0, clip: lr[i].clip };
+          segs.push(sg);
+        }
+      }
+    }
+  }
+  // 3) 列: 文字のかたまりが重ならない所 (ほとんどの行で空いている所) を列の区切りにする
+  var ev = [], nLines = 0, rowsSeen = {};
+  for (i = 0; i < segs.length; i++) {
+    if (segs[i].x1 - segs[i].x0 > W * 0.45) continue;       // 段抜きの文字 (注など) は数えない
+    ev.push([segs[i].x0, 1]); ev.push([segs[i].x1, -1]);
+    rowsSeen["r" + segs[i].row + ":" + segs[i].top] = 1;
+  }
+  for (k in rowsSeen) if (rowsSeen.hasOwnProperty(k)) nLines++;
+  var thr = Math.floor(nLines / 15);
+  ev.sort(function (a, b) { return (a[0] - b[0]) || (a[1] - b[1]); });
+  var bounds = [], cov = 0, gapStart = null, first = true;
+  for (i = 0; i < ev.length; i++) {
+    var before = cov;
+    cov += ev[i][1];
+    if (first) { first = false; continue; }
+    if (before > thr && cov <= thr) gapStart = ev[i][0];
+    else if (before <= thr && cov > thr && gapStart !== null) { if (ev[i][0] - gapStart >= 1) bounds.push((gapStart + ev[i][0]) / 2); gapStart = null; }
+  }
+  // 幅の狭いセルの切り抜きの左右も、列の区切り
+  for (i = 0; i < runs.length; i++) {
+    var cl = runs[i].clip;
+    if (!cl || cl[2] - cl[0] > W * 0.45) continue;
+    var cand = [cl[0], cl[2] + 1], q;
+    for (q = 0; q < 2; q++) {
+      if (cand[q] <= minX + tol || cand[q] >= maxX - tol) continue;
+      var near = false;
+      for (j = 0; j < bounds.length; j++) if (Math.abs(bounds[j] - cand[q]) <= Math.max(3, H * 0.5)) { near = true; break; }
+      // 文字の真ん中を切る区切りは使わない
+      for (j = 0; j < segs.length && !near; j++) if (segs[j].x1 - segs[j].x0 <= W * 0.45 && cand[q] > segs[j].x0 + tol && cand[q] < segs[j].x1 - tol && segs[j].clip === cl) near = true;
+      if (!near) bounds.push(cand[q]);
+    }
+  }
+  bounds = _sqEdges(bounds, Math.max(3, H * 0.5));
+  var xE = [-1e9].concat(bounds).concat([1e9]);
+  function colOf(x) { return _bandOf(xE, x); }
+  // 4) セルに入れる
+  var cells = {}, maxRow = yE.length - 2, nCols = xE.length - 1;
+  for (i = 0; i < segs.length; i++) {
+    var sgm = segs[i], c0 = colOf(sgm.x0 + tol), c1 = colOf(sgm.x1 - tol);
+    if (c1 < c0) c1 = c0;
+    k = sgm.row + ":" + c0;
+    if (!cells[k]) cells[k] = { row: sgm.row, col: c0, cs: 1, rs: 1, parts: [] };
+    cells[k].parts.push(sgm);
+    if (c1 - c0 + 1 > cells[k].cs) cells[k].cs = c1 - c0 + 1;
+    if (sgm.rs > cells[k].rs) cells[k].rs = sgm.rs;
+  }
+  var usedR = {}, usedC = {};
+  for (k in cells) if (cells.hasOwnProperty(k)) {
+    var ce = cells[k], ps = ce.parts, txt = "", prev = null;
+    ps.sort(function (a, b) { return (a.top - b.top) || (a.x0 - b.x0); });
+    for (i = 0; i < ps.length; i++) {
+      var s2 = ps[i].s.replace(/^[\s　]+|[\s　]+$/g, "");
+      if (prev === null) txt = s2;
+      else if (Math.abs(ps[i].top - prev.top) < H * 0.5) txt += (/[A-Za-z0-9]$/.test(txt) && /^[A-Za-z0-9]/.test(s2) ? " " : "") + s2;
+      else {
+        var pn = RE_EMF_NUMLINE.test(prevLine(txt)), nn = RE_EMF_NUMLINE.test(s2);
+        if (pn && nn) txt += s2;
+        else if (!pn && (nn || /^[NnＮｎ][\s]*[=＝]/.test(s2))) txt += "\r" + s2;
+        else txt += (/[A-Za-z0-9,.]$/.test(txt) && /^[A-Za-z0-9]/.test(s2) ? " " : "") + s2;
+      }
+      prev = ps[i];
+    }
+    ce.text = txt;
+    usedR["r" + ce.row] = 1; usedC["c" + ce.col] = 1;
+  }
+  function prevLine(t) { var p = t.lastIndexOf("\r"); return p >= 0 ? t.substring(p + 1) : t; }
+  // 空の行・列を除く
+  var rMap = {}, cMap = {}, R = 0, C = 0, widths = [];
+  for (i = 0; i <= maxRow; i++) if (usedR["r" + i]) rMap["r" + i] = R++;
+  for (i = 0; i < nCols; i++) if (usedC["c" + i]) {
+    cMap["c" + i] = C++;
+    var lft = xE[i] < minX ? minX : xE[i], j2 = i + 1;
+    while (j2 < nCols && !usedC["c" + j2]) j2++;
+    var rgt = j2 >= nCols ? maxX : xE[j2];
+    widths.push(Math.max(1, rgt - lft));
+  }
+  if (R < 2 || C < 2) return null;
+  var rows = [], merges = [], owner = [];
+  for (i = 0; i < R; i++) { rows.push([]); owner.push([]); for (j = 0; j < C; j++) { rows[i].push(""); owner[i].push(null); } }
+  function mapSpan(start, len, used, map, pfx, lim) {
+    var a = map[pfx + start], b = a, z;
+    for (z = start; z < start + len && z <= lim; z++) if (used[pfx + z]) b = map[pfx + z];
+    return b - a + 1;
+  }
+  for (k in cells) if (cells.hasOwnProperty(k)) {
+    var cc = cells[k], rr2 = rMap["r" + cc.row], c2 = cMap["c" + cc.col];
+    rows[rr2][c2] = rows[rr2][c2] ? rows[rr2][c2] + "\r" + cc.text : cc.text;
+    var rs = mapSpan(cc.row, cc.rs, usedR, rMap, "r", maxRow), cs = mapSpan(cc.col, cc.cs, usedC, cMap, "c", nCols - 1);
+    if (rs > 1 || cs > 1) merges.push({ r: rr2, c: c2, rs: rs, cs: cs });
+  }
+  // 結合の範囲にほかの文字があれば、その結合はやめる
+  var okM = [];
+  merges.sort(function (a, b) { return (a.r - b.r) || (a.c - b.c); });
+  for (i = 0; i < merges.length; i++) {
+    var m = merges[i], clash = false, y2, x2;
+    for (y2 = m.r; y2 < m.r + m.rs && !clash; y2++) for (x2 = m.c; x2 < m.c + m.cs; x2++) {
+      if ((y2 !== m.r || x2 !== m.c) && (rows[y2][x2] !== "" || owner[y2][x2] !== null)) { clash = true; break; }
+    }
+    if (clash) continue;
+    for (y2 = m.r; y2 < m.r + m.rs; y2++) for (x2 = m.c; x2 < m.c + m.cs; x2++) owner[y2][x2] = i;
+    okM.push(m);
+  }
+  merges = okM;
+  function filled(row) { var z, nn = 0; for (z = 0; z < row.length; z++) if (row[z] !== "") nn++; return nn; }
+  // 5) 表の上の単位 (「人数（％）」など) と、表の下の注
+  var unit = "", notes = [], top = 0, bottom = R;
+  if (filled(rows[0]) === 1 && rows[0][0] === "" && rows[0].join("").length <= 15) { unit = rows[0].join(""); top = 1; }
+  var cut = -1;
+  for (i = R - 1; i > top; i--) {
+    if (filled(rows[i]) !== 1) break;
+    if (RE_EMF_NOTE.test(rows[i].join(""))) cut = i;
+  }
+  if (cut > top) {
+    for (i = cut; i < R; i++) notes.push(rows[i].join("").replace(/[\r\n]/g, ""));
+    bottom = cut;
+  }
+  var many = 0;
+  for (i = top; i < bottom; i++) if (filled(rows[i]) >= 2) many++;
+  if (many < 2) return null;
+  var outRows = rows.slice(top, bottom), outM = [];
+  for (i = 0; i < merges.length; i++) {
+    m = merges[i];
+    if (m.r < top || m.r >= bottom) continue;
+    var rs3 = Math.min(m.rs, bottom - m.r);
+    if (rs3 > 1 || m.cs > 1) outM.push({ r: m.r - top, c: m.c, rs: rs3, cs: m.cs });
+  }
+  return { rows: outRows, merges: outM, widths: widths, unit: unit, notes: notes };
+}
+
+// 文字ボックスと図をまとめたもの (表題の文字ボックス＋表・図の画像) を、ふつうの表題と表・図にする。
+// 画像が EMF で表の形なら表に組み直す。戻り値: { tables, figures, boxes (やめた文字ボックスの数) }
+function convertFigureBoxes(blocks, rels, dir, getBin) {
+  var out = [], i = 0, st = { tables: 0, figures: 0, boxes: 0, failed: 0 };
+  while (i < blocks.length) {
+    var b = blocks[i];
+    if (!(b.type === "p" && b.box > 0 && b.box < 1000)) { out.push(b); i++; continue; }
+    var j = i, grp = [];
+    while (j < blocks.length && blocks[j].type === "p" && blocks[j].box === b.box) { grp.push(blocks[j]); j++; }
+    i = j;
+    var imgs = [], texts = [], k;
+    for (k = 0; k < grp.length; k++) {
+      if (grp[k].groupImg) imgs.push(grp[k]);
+      else if (trimWS(grp[k].text) !== "") texts.push(grp[k]);
+    }
+    if (imgs.length === 0) { for (k = 0; k < grp.length; k++) out.push(grp[k]); continue; }
+    // 表題だけの文字ボックス (1〜2段落で「表1」「図1」などで始まる) なら、文字ボックスをやめる
+    var cap = texts.length >= 1 && texts.length <= 2 && RE_FIG_CAPTION.test(trimWS(texts[0].text));
+    var isFig = cap && /^(図|写真|Fig)/i.test(trimWS(texts[0].text));
+    var parts = [], tables = [];
+    for (k = 0; k < imgs.length; k++) {
+      var target = rels[imgs[k].image], tb = null;
+      if (target && /\.emf$/i.test(target) && getBin && !isFig) {
+        try { tb = emfToTable(getBin(joinZipPath(dir, target))); } catch (eT) { tb = null; st.failed++; }
+      }
+      if (tb !== null) {
+        var empt = [], fm = [], r2, c2;
+        for (r2 = 0; r2 < tb.rows.length; r2++) { empt.push([]); fm.push([]); for (c2 = 0; c2 < tb.rows[r2].length; c2++) { empt[r2].push([]); fm[r2].push([]); } }
+        var mk = function (text) { return { type: "p", text: text, styleId: "", level: 0, refs: [], image: null, fmt: [], forceRole: "figSource" }; };
+        if (tb.unit) parts.push(mk(tb.unit));
+        parts.push({ type: "table", rows: tb.rows, fmts: fm, refs: empt, widths: tb.widths, merges: tb.merges, lostRefs: 0, box: 0, fromEmf: true });
+        for (r2 = 0; r2 < tb.notes.length; r2++) parts.push(mk(tb.notes[r2]));
+        tables.push(1); st.tables++;
+      } else {
+        imgs[k].box = 0;
+        parts.push(imgs[k]);
+        st.figures++;
+      }
+    }
+    if (cap) {
+      st.boxes++;
+      for (k = 0; k < texts.length; k++) { texts[k].box = 0; texts[k].forceRole = "figCaption"; }
+      // 図の表題は図の下、表の表題は表の上
+      if (isFig) { for (k = 0; k < parts.length; k++) out.push(parts[k]); for (k = 0; k < texts.length; k++) out.push(texts[k]); }
+      else { for (k = 0; k < texts.length; k++) out.push(texts[k]); for (k = 0; k < parts.length; k++) out.push(parts[k]); }
+    } else {
+      for (k = 0; k < grp.length; k++) if (!grp[k].groupImg) out.push(grp[k]);
+      for (k = 0; k < parts.length; k++) out.push(parts[k]);
+    }
+  }
+  blocks.length = 0;
+  for (i = 0; i < out.length; i++) blocks.push(out[i]);
+  return st;
+}
+
+function readDocxParts(getText, onProgress, getBin) {
   // 本文のファイル名は docx の目次 (_rels/.rels) で決まる。ふつうは word/document.xml だが、
   // 作ったソフトによっては word/document2.xml などになる
   var mainPath = "word/document.xml";
@@ -2174,13 +2529,17 @@ function readDocxParts(getText, onProgress) {
   var numbering = parseNumbering(getText(partOf("/numbering", "numbering.xml")));
   var bodyBlocks = parseDocxBody(docXml, styles, false, onProgress, numbering);
   var noteParts = { end: endXml ? parseDocxBody(endXml, styles, true, null, numbering) : {}, foot: footXml ? parseDocxBody(footXml, styles, true, null, numbering) : {} };
+  // 表題の文字ボックス＋画像 → 表題と表 (EMF の表は組み直す)・図
+  var figBox = convertFigureBoxes(bodyBlocks, rels, dir, getBin);
   // 原稿全体がゴシック体なら、ゴシックはふつうの本文なので印を外す
   if (gothicShare(bodyBlocks) > 0.5) stripFlag(bodyBlocks, noteParts, "gothic");
   return {
     blocks: bodyBlocks,
     mathCount: bodyBlocks.mathCount || 0,
     orphanMarks: bodyBlocks.orphanMarks || [],
-    boxCount: bodyBlocks.boxCount || 0,
+    boxCount: Math.max(0, (bodyBlocks.boxCount || 0) - figBox.boxes),
+    emfTables: figBox.tables,
+    boxFigures: figBox.figures,
     pBoxCount: bodyBlocks.pBoxCount || 0,
     eqStat: bodyBlocks.eqStat || { ruby: 0, tcy: 0, other: 0 },
     endnotes: noteParts.end,
@@ -2239,7 +2598,8 @@ function stripFlag(blocks, noteParts, flag) {
 // docx をスクリプト内蔵の展開で読む
 function readDocxManuscript(bin, onProgress) {
   var idx = zipIndex(bin);
-  var ms = readDocxParts(function (name) { return zipEntryText(bin, idx, name); }, onProgress);
+  var ms = readDocxParts(function (name) { return zipEntryText(bin, idx, name); }, onProgress,
+                        function (name) { return zipEntryBinary(bin, idx, name); });
   ms.zipIndex = idx;
   return ms;
 }
@@ -2816,7 +3176,7 @@ function buildItems(ms, p) {
   for (i = 0; i < blocks.length; i++) {
     b = blocks[i];
     if (b.type === "table") seq.push({ text: "", level: 0, isTable: true, isImage: false, block: b });
-    else seq.push({ text: b.text, level: b.level, isTable: false, isImage: !!b.image, isList: !!b.isList, isMath: !!b.mathDisplay, isBox: !!b.box, block: b });
+    else seq.push({ text: b.text, level: b.level, isTable: false, isImage: !!b.image, isList: !!b.isList, isMath: !!b.mathDisplay, isBox: !!b.box, block: b, forceRole: b.forceRole });
   }
   // 題目の段落に改行があれば、題目と副題に分ける
   var firstIdx = -1;
@@ -4067,6 +4427,15 @@ function styleMapDialog(styleMap, styleNames, cnt) {
 
 // ---- 画像 ----
 
+function readBinaryFile(path) {
+  var f = new File(path), s = null;
+  if (!f.exists) return null;
+  f.encoding = "BINARY";
+  if (!f.open("r")) return null;
+  try { s = f.read(); } finally { f.close(); }
+  return s;
+}
+
 function writeBinary(file, s) {
   file.encoding = "BINARY";
   if (!file.open("w")) return false;
@@ -4282,7 +4651,8 @@ function loadDocxFrom(src, docxName, onProgress) {
     _loadStep = "原稿の解析";
     showProgress("Word 原稿を解析しています…");
     try {
-      ms = readDocxParts(function (name) { return readUtf8File(folder.fsName + "/" + name); }, onProgress);
+      ms = readDocxParts(function (name) { return readUtf8File(folder.fsName + "/" + name); }, onProgress,
+                         function (name) { return readBinaryFile(folder.fsName + "/" + name); });
       ms.folder = folder;
       return ms;
     } catch (e) {
@@ -4979,7 +5349,11 @@ function applyToStory(doc, story, tailStart, built, styleNames, styleObjs, ctx, 
             var g = placed instanceof Array ? placed[0] : placed;
             fitInlineGraphic(g.parent, para.insertionPoints[0]);
             nFig++;
-          } catch (e4) { para.insertionPoints[0].contents = "［図をここに配置してください］"; report.push("[注意] 図を配置できませんでした: " + e4.message); }
+          } catch (e4) {
+            para.insertionPoints[0].contents = "［図をここに配置してください］";
+            report.push("[注意] 図を配置できませんでした: " + e4.message +
+              (/\.(emf|wmf)$/i.test(f.name) ? " (EMF・WMF 形式の図は Mac の InDesign では配置できません。Links フォルダの " + decodeURI(f.name) + " を Windows で PNG か PDF にして配置してください)" : ""));
+          }
         } else {
           para.insertionPoints[0].contents = "［図をここに配置してください］";
           report.push("[注意] 図の画像を取り出せなかったため、目印の文字を入れました。");
@@ -5382,6 +5756,7 @@ function main() {
     orphanReport.push("「…" + ms.orphanMarks[om].context + "」の後ろ: " + ms.orphanMarks[om].number);
   }
   if (orphanReport.length > 0) notes.push("※ 脚注ではない上付きの注番号 " + orphanReport.length + " 個を、上付きの数字で入れます。");
+  if (ms.emfTables > 0) notes.push("※ 図 (EMF) として貼られていた表 " + ms.emfTables + " 個を、図の中の文字と位置から表に組み直します。数字・結合・列の分かれ方を原稿と見比べてください。");
   if (ms.boxCount > 0) notes.push("※ Word の文字ボックス " + ms.boxCount + " 個の中身を、ボックスが付いている段落の後ろに「文字ボックス」の種類で入れます。");
   var mathInfo = countMath(built);
   if (mathInfo.total > 0) {

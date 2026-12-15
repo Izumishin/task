@@ -1206,6 +1206,73 @@ console.log('columns:');
   check('縦組2段の図は、1段の高さ (行の長さ) に収める', fitted && Math.abs((fitted[2] - fitted[0]) - 125) < 0.01, JSON.stringify(fitted));
 }
 
+// ---- 図 (EMF) として貼られた表を、表に組み直す ----
+console.log('EMF tables:');
+{
+  // 架空の EMF を作る: cells = [[x0, y0, x1, y1, '文字', clip|null]]。clip があれば SAVEDC→切り抜き→文字→RESTOREDC
+  const rec = (type, body) => { const b = Buffer.alloc(8 + body.length); b.writeUInt32LE(type, 0); b.writeUInt32LE(8 + body.length, 4); body.copy(b, 8); return b; };
+  const i32 = (...v) => { const b = Buffer.alloc(4 * v.length); v.forEach((x, k) => b.writeInt32LE(x, 4 * k)); return b; };
+  const textRec = (x0, y0, x1, y1, s) => {
+    const str = Buffer.from(s, 'utf16le'), pad = Buffer.alloc((4 - str.length % 4) % 4);
+    const body = Buffer.concat([i32(x0, y0, x1, y1), i32(1, 0, 0), i32(x0, y0), i32(s.length, 76, 0), i32(x0, y0, x1, y1), i32(0), str, pad]);
+    return rec(84, body);
+  };
+  const makeEmf = (cells) => {
+    const hdr = Buffer.alloc(88); hdr.writeUInt32LE(1, 0); hdr.writeUInt32LE(88, 4); hdr.write(' EMF', 40, 'latin1');
+    const parts = [hdr];
+    for (const [x0, y0, x1, y1, s, clip] of cells) {
+      if (clip) parts.push(rec(33, Buffer.alloc(0)), rec(30, i32(...clip)));
+      parts.push(textRec(x0, y0, x1, y1, s));
+      if (clip) parts.push(rec(34, i32(-1)));
+    }
+    parts.push(rec(14, i32(0, 0, 0)));
+    return Buffer.concat(parts);
+  };
+  // Excel から図として貼った表 (セルごとに切り抜きがある)。1列目の「関心」は縦に3行の結合。上に単位、下に注
+  const C = (x0, x1, y0, y1, s, cl) => [x0, y0, x1, y1, s, cl];
+  const xl = makeEmf([
+    C(300, 360, 2, 16, '人数（％）', [1, 1, 400, 18]),
+    C(5, 40, 22, 36, '要因', [1, 20, 80, 40]), C(110, 150, 22, 36, '回答', [81, 20, 200, 40]), C(230, 260, 22, 36, '全体', [201, 20, 300, 40]), C(320, 350, 22, 36, '男性', [301, 20, 400, 40]),
+    C(5, 40, 82, 96, '関心', [1, 41, 80, 139]),
+    C(90, 170, 42, 56, 'まったくない', [81, 41, 200, 72]), C(230, 250, 42, 56, '12', [201, 41, 300, 72]), C(225, 260, 57, 71, '（4.0）', [201, 41, 300, 72]), C(320, 340, 42, 56, '5', [301, 41, 400, 72]),
+    C(90, 170, 74, 88, 'ややある', [81, 73, 200, 105]), C(230, 250, 74, 88, '30', [201, 73, 300, 105]), C(320, 340, 74, 88, '15', [301, 73, 400, 105]),
+    C(90, 170, 107, 121, '非常にある', [81, 106, 200, 139]), C(230, 250, 107, 121, '8', [201, 106, 300, 139]), C(320, 340, 107, 121, '3', [301, 106, 400, 139]),
+    C(5, 300, 142, 156, '注：架空の数字。', [1, 140, 400, 158]), C(5, 200, 160, 174, '複数回答。', [1, 159, 400, 176]),
+  ]);
+  const t1 = emfToTable(xl.toString('latin1'));
+  check('セルの切り抜きから行・列を割り出す (2行に分かれた数字はつなぐ)', t1 && t1.rows.length === 4 && t1.rows[0].join('|') === '要因|回答|全体|男性' &&
+        t1.rows[1].join('|') === '関心|まったくない|12（4.0）|5' && t1.rows[3].join('|') === '|非常にある|8|3', JSON.stringify(t1 && t1.rows));
+  check('縦に結合したセル (関心) を結合にする', t1 && JSON.stringify(t1.merges) === '[{"r":1,"c":0,"rs":3,"cs":1}]', JSON.stringify(t1 && t1.merges));
+  check('表の上の単位と表の下の注は、表から出す', t1 && t1.unit === '人数（％）' && t1.notes.join('/') === '注：架空の数字。/複数回答。', JSON.stringify(t1 && [t1.unit, t1.notes]));
+  // 切り抜きのない EMF (文字の位置だけ): 文字の並びから列を割り出す
+  const plain = makeEmf([
+    C(5, 60, 5, 19, 'カテゴリー', null), C(150, 180, 5, 19, '人数', null), C(220, 235, 5, 19, '％', null),
+    C(5, 120, 25, 39, 'デザイン・色', null), C(160, 180, 25, 39, '87', null), C(215, 240, 25, 39, '44.2', null),
+    C(5, 140, 45, 59, 'サイズ・ゆとり', null), C(160, 180, 45, 59, '69', null), C(220, 240, 45, 59, '35', null),
+    C(5, 90, 65, 79, '価格', null), C(165, 180, 65, 79, '3', null), C(220, 240, 65, 79, '1.5', null),
+  ]);
+  const t2 = emfToTable(plain.toString('latin1'));
+  check('切り抜きのない EMF でも、文字の位置から列を割り出す', t2 && t2.rows.map(r => r.join('|')).join('/') === 'カテゴリー|人数|％/デザイン・色|87|44.2/サイズ・ゆとり|69|35/価格|3|1.5',
+        JSON.stringify(t2 && t2.rows));
+  check('表の形でない EMF (文字が1列だけ) は表にしない', emfToTable(makeEmf([C(5, 60, 5, 19, 'グラフの題', null), C(5, 60, 25, 39, '凡例', null), C(5, 60, 45, 59, 'メモ', null), C(5, 60, 65, 79, '軸', null)]).toString('latin1')) === null);
+  check('EMF でないものは表にしない', emfToTable('GIF89a' + 'x'.repeat(200)) === null);
+  // 表題の文字ボックスと EMF の画像をまとめた図形 (Word の「グループ化」)
+  const GW = W + ' xmlns:wps="wps" xmlns:wp="wp" xmlns:wpg="wpg" xmlns:pic="pic" xmlns:v="v"';
+  const group = (cap, rid) => `<w:r><mc:AlternateContent><mc:Choice Requires="wpg"><w:drawing><wp:anchor><wpg:wgp><wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>${cap}</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp>` +
+    `<pic:pic><pic:blipFill><a:blip r:embed="${rid}"/></pic:blipFill></pic:pic></wpg:wgp></wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict><v:group><v:shape><v:imagedata r:id="${rid}"/></v:shape></v:group></w:pict></mc:Fallback></mc:AlternateContent></w:r>`;
+  const gDoc = `<?xml version="1.0"?><w:document ${GW}><w:body>${P('表のある論文')}${P('１．結果', 'Heading1')}
+<w:p><w:r><w:t>　結果は表1のとおりである。</w:t></w:r>${group('表１　関心の分布', 'rId5')}${group('図１　グラフ', 'rId6')}</w:p>${P('　本文の続き。')}<w:sectPr/></w:body></w:document>`;
+  const gRels = `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.emf"/><Relationship Id="rId6" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image2.emf"/></Relationships>`;
+  const gMs = readDocxManuscript(makeZip([['word/document.xml', gDoc], ['word/_rels/document.xml.rels', gRels], ['word/media/image1.emf', xl], ['word/media/image2.emf', plain]]).toString('latin1'));
+  const gItems = buildItems(gMs, defaultProfile()).items.filter(i => i.role !== 'blank');
+  const gseq = gItems.map(i => i.role + ':' + (i.role === 'table' ? i.table.rows.length + 'x' + i.table.rows[0].length : i.role === 'figure' ? i.image : i.text.replace(/^　/, '')));
+  check('表題の文字ボックス＋EMF の表 → 表題・単位・表・注になる (文字ボックスにしない)', gseq.join(' / ').indexOf('body:結果は表1のとおりである。 / figCaption:表１　関心の分布 / figSource:人数（％） / table:4x4 / figSource:注：架空の数字。 / figSource:複数回答。') >= 0, gseq.join(' / '));
+  check('「図」の表題の図形は、画像を図として入れ、表題は図の下', gseq.join(' / ').indexOf('figure:rId6 / figCaption:図１　グラフ / body:本文の続き。') >= 0, gseq.join(' / '));
+  check('表に組み直した数を数え、文字ボックスとしては数えない', gMs.emfTables === 1 && gMs.boxCount === 0, JSON.stringify([gMs.emfTables, gMs.boxCount]));
+  const gTab = gItems.find(i => i.role === 'table').table;
+  check('組み直した表は結合と列幅の比率も持つ', gTab.merges.length === 1 && gTab.widths.length === 4, JSON.stringify([gTab.merges, gTab.widths]));
+}
+
 // ---- InDesign の古い JavaScript で使えない予約語 ----
 console.log('ExtendScript:');
 const reservedHits = require('./es3_reserved')(src);
