@@ -1356,6 +1356,8 @@ console.log('regexp lookahead:');
         headingDepthByText('2.1.3　詳細') === 3 && headingDepthByText('2．方法') === 1 && headingKey('2.1　対象と資料') === 'd2');
   const lenAssign = src.split('\n').map((l, i) => [i + 1, l]).filter(([, l]) => !/^\s*\/\//.test(l) && /\.length\s*=[^=]/.test(l.replace(/\/\/.*$/, '')));
   check('「配列.length = 数」で切り詰めていない (InDesign で正しく動かないことがある)', lenAssign.length === 0, lenAssign.map(b => b[0]).join(','));
+  const nestedT = require('./es3_ternary')(src);
+  check('括弧のない入れ子の条件演算子 (a ? b : c ? d : e) を使っていない (InDesign では違う順番で解釈され、中見出しが大見出しになっていた)', nestedT.length === 0, nestedT.join(','));
   check('自己診断 (見出しの判定) に問題がない', selfCheckHeadings().length === 0, JSON.stringify(selfCheckHeadings()));
   check('ローマ数字の見出し', headingDepthByText('Ⅱ．方法') === 1 && headingDepthByText('IV. Results') === 1 && headingDepthByText('Ideas and results') === 0);
 }

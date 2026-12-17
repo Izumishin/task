@@ -12,7 +12,7 @@
 // 対応: InDesign CS6〜2025 (Windows / Mac)
 
 // スクリプトの版 (確認画面の題に出す。どの版で流し込んだかを確かめるため)
-var SCRIPT_VERSION = "2026-12-17 見出し修正版4";
+var SCRIPT_VERSION = "2026-12-17 見出し修正版5";
 
 // ===== CORE BEGIN =====
 // このセクションは InDesign に依存しない処理。Node.js のテスト (test/kiyo_tests.js) からも読み込む。
@@ -476,7 +476,7 @@ function formatListNumber(n, fmt) {
   }
   if (fmt === "ordinal") {
     var t = n % 100, e = n % 10;
-    return n + (t >= 11 && t <= 13 ? "th" : e === 1 ? "st" : e === 2 ? "nd" : e === 3 ? "rd" : "th");
+    return n + (t >= 11 && t <= 13 ? "th" : (e === 1 ? "st" : (e === 2 ? "nd" : (e === 3 ? "rd" : "th"))));
   }
   return String(n);
 }
@@ -2959,7 +2959,7 @@ function classifySequence(items) {
       // Word の見出しスタイルが付いているか、付録・章などで始まるときだけ見出しに戻す
       if (mode === "ref" && !(it.level > 0) && !RE_H_WORDS.test(t) && !/^[0-9０-９]+[．.]/.test(t) &&
           !/^(付録|補論|Appendix|第)/i.test(t) && !RE_H_ROMAN.test(t)) { /* 文献 */ }
-      else { roles.push(depth === 1 ? "h1" : depth === 2 ? "h2" : "h3"); mode = "body"; continue; }
+      else { roles.push(depth === 1 ? "h1" : (depth === 2 ? "h2" : "h3")); mode = "body"; continue; }
     }
     if (mode === "ref") { roles.push(RE_REF_SUB.test(t) ? "refSub" : "ref"); continue; }
     if (mode === "note") { roles.push("note"); continue; }
@@ -2973,12 +2973,12 @@ function classifySequence(items) {
   if (!styleHinted) {
     var minD = 9, j, dd;
     for (j = 0; j < roles.length; j++) {
-      dd = roles[j] === "h1" ? 1 : roles[j] === "h2" ? 2 : roles[j] === "h3" ? 3 : 0;
+      dd = roles[j] === "h1" ? 1 : (roles[j] === "h2" ? 2 : (roles[j] === "h3" ? 3 : 0));
       if (dd > 0 && dd < minD) minD = dd;
     }
     if (minD > 1 && minD < 9) {
       for (j = 0; j < roles.length; j++) {
-        dd = roles[j] === "h1" ? 1 : roles[j] === "h2" ? 2 : roles[j] === "h3" ? 3 : 0;
+        dd = roles[j] === "h1" ? 1 : (roles[j] === "h2" ? 2 : (roles[j] === "h3" ? 3 : 0));
         if (dd > 0) roles[j] = "h" + Math.max(1, dd - (minD - 1));
       }
     }
@@ -3954,7 +3954,7 @@ function countCharClassesInto(text, cc) {
 function _convZenAlnum(t, role, p) {
   if ((role === "h1" || role === "h2" || role === "h3") && p.headingDigits === "zen") {
     // 番号の部分は段ごとに決める (大見出し「１．」・中見出し「１．２」・小見出し「１．２．３」)
-    var m = (role === "h1" ? /^[０-９]+[．.]/ : role === "h2" ? /^[０-９]+[．.][０-９]+/ : /^[０-９]+[．.][０-９]+[．.][０-９]+/).exec(t);
+    var m = (role === "h1" ? /^[０-９]+[．.]/ : (role === "h2" ? /^[０-９]+[．.][０-９]+/ : /^[０-９]+[．.][０-９]+[．.][０-９]+/)).exec(t);
     if (m) return m[0] + _outsideUrls(t.substring(m[0].length), _zenAlnumToHan);
   }
   return _outsideUrls(t, _zenAlnumToHan);
@@ -4465,7 +4465,7 @@ function confirmDialog(built, p, styleMap, styleNames, info) {
       if (it.role === "blank") continue;
       if (!showAll.value && MAIN_ROLES.hasOwnProperty(it.role)) continue;
       txt = it.role === "table" ? "［表 " + it.table.rows.length + "行×" + (it.table.rows[0] ? it.table.rows[0].length : 0) + "列］" :
-            it.role === "figure" ? "［図の画像］" : trimWS(unprotectMath(it.text)).substring(0, 60);
+            (it.role === "figure" ? "［図の画像］" : trimWS(unprotectMath(it.text)).substring(0, 60));
       if (it.mathComplex) txt = "【要仕上げ】" + txt;
       li = lb.add("item", roleLabel(it.role));
       li.subItems[0].text = txt;
@@ -5599,7 +5599,7 @@ function applyToStory(doc, story, tailStart, built, styleNames, styleObjs, ctx, 
   var j, pi, lbl;
   for (j = ftIdx.length - 1; j >= 0; j--) {
     it = built.items[ftIdx[j]];
-    lbl = it.role === "table" ? "表" : it.role === "math" ? "数式" : "図";
+    lbl = it.role === "table" ? "表" : (it.role === "math" ? "数式" : "図");
     setStep(lbl + "の作成 (後ろから " + (ftIdx.length - j) + " 個目)");
     pi = marks.length === ftIdx.length ? marks[j] : ftIdx[j];
     if (pi >= pcont.length || typeof pcont[pi] !== "string" || pcont[pi].replace(/\r$/, "") !== it.text) {
