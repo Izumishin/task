@@ -2652,6 +2652,10 @@ var ROLES = [
   ["refTitle", "参考文献の見出し"], ["refSub", "参考文献の小見出し"], ["ref", "参考文献"]
 ];
 
+// 原稿の空行を残さない種類 (見出し・前付け。前後のアキは段落スタイルで決まるため)
+var NO_WORD_BLANK = { title: 1, subtitle: 1, author: 1, affiliation: 1, abstractTitle: 1, keywords: 1, h1: 1, h2: 1, h3: 1,
+                      noteTitle: 1, refTitle: 1, refSub: 1 };
+
 // 見出しに近い種類 (この直後には空行を入れない)
 var HEADINGISH = { title: 1, subtitle: 1, author: 1, affiliation: 1, h1: 1, h2: 1, h3: 1, noteTitle: 1, refTitle: 1, refSub: 1, abstractTitle: 1, figCaption: 1 };
 
@@ -2710,7 +2714,85 @@ var RE_SUBTITLE = /^[―—－‐\-〜～─━].*[―—－‐\-〜～─━]$/
 var RE_H_CHAPTER = /^第[0-9０-９一二三四五六七八九十百]+章/;
 var RE_H_SECTION = /^第[0-9０-９一二三四五六七八九十]+節/;
 var RE_H_ROMAN = /^([ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ]+|(?:I|II|III|IV|V|VI|VII|VIII|IX|X|XI|XII)(?=[.．]))[\s　]*[．.、]?[\s　]*\S/;
-var RE_H_HYPHEN = /^[0-9０-９]+[-－‐][0-9０-９]+[\s　]+\S/;
+// 「1-2　方法」「1-2．方法」「2 -3　統計解析」(間に空白があっても)
+var RE_H_HYPHEN = /^[0-9０-９]+[\s　]*[-－‐−][\s　]*[0-9０-９]+[\s　]*[．.]?[\s　]*[^\s　0-9０-９]/;
+var RE_RANGE_COUNTER = /^[0-9０-９]+[\s　]*[-－‐−~～][\s　]*[0-9０-９]+[\s　]*(年|月|日|名|人|歳|回|件|本|%|％|頁|ページ|p\.?|pp)/;
+
+// ---- 番号の形による見出しの階層 ----
+// 原稿の見出しの番号の形 (「1．」「1-2」「（1）」「①」「ア．」など) を、出てきた順に階層にする。
+// 例: 「1．」の下に「（1）」が出てきたら、「（1）」は1つ下の階層 (中見出し)。番号の形を返す / 見出しの番号でなければ null
+var RE_HK_PAREN = /^[（(][\s　]*([0-9０-９]+|[一二三四五六七八九十]+)[\s　]*[）)][\s　]*[^\s　]/;
+var RE_HK_CIRCLED = /^[①-⑳][\s　]*[^\s　]/;
+var RE_HK_KANA = /^([アイウエオカキクケコサシスセソタチツテト][．.、]|[（(][アイウエオカキクケコサシスセソタチツテト][）)])[\s　]*[^\s　]/;
+var RE_HK_ALPHA = /^([A-HJ-Za-hj-zＡ-Ｚａ-ｚ][．.)）]|[（(][A-Za-zＡ-Ｚａ-ｚ][）)])[\s　]*[^\s　]/;
+var RE_HK_KANJI = /^[一二三四五六七八九十]+[、．.][\s　]*[^\s　]/;
+// 本文の中の列挙にも使われる形 (見出しかどうかを慎重に決める)
+var NEW_HKEYS = { par: 1, cir: 1, kana: 1, alp: 1, kan: 1 };
+function headingKey(t) {
+  if (RE_H_SUB2.test(t)) return "d3";
+  if (RE_H_SUB.test(t)) return "d2";
+  if (RE_H_HYPHEN.test(t) && !RE_RANGE_COUNTER.test(t)) return "hy";
+  if (RE_H_SECTION.test(t)) return "sec";
+  if (RE_H_CHAPTER.test(t)) return "chap";
+  if (RE_H_ROMAN.test(t)) return "rom";
+  if (RE_H_NUM.test(t)) return "num";
+  if (RE_H_WORDS.test(t)) return "words";
+  if (RE_HK_PAREN.test(t)) return "par";
+  if (RE_HK_CIRCLED.test(t)) return "cir";
+  if (RE_HK_KANA.test(t)) return "kana";
+  if (RE_HK_ALPHA.test(t)) return "alp";
+  if (RE_HK_KANJI.test(t)) return "kan";
+  return null;
+}
+// 本文の中の列挙にも使われる形の見出しの候補か (短く、文の終わりの記号で終わらない)
+function _newKeyCandidate(it, t) {
+  if (!it || !it.block || it.isList || it.isTable || it.isBox || it.level > 0) return null;
+  if (t.length > 40 || /[。．、，,：:]$/.test(t)) return null;
+  if (it.text.charAt(0) === "　" && t.length > 15) return null;
+  var k = headingKey(t);
+  return k !== null && NEW_HKEYS[k] ? k : null;
+}
+// 見出しの番号の値 (列挙の「1．」「2．」と続いているかを見るため) / 分からなければ null
+var HK_KANA_ORDER = "アイウエオカキクケコサシスセソタチツテト", HK_KANJI_ORDER = "一二三四五六七八九十";
+var HK_ROMAN_ORDER = ["Ⅰ", "Ⅱ", "Ⅲ", "Ⅳ", "Ⅴ", "Ⅵ", "Ⅶ", "Ⅷ", "Ⅸ", "Ⅹ", "Ⅺ", "Ⅻ"];
+function headingNumValue(t, key) {
+  var i = 0, c;
+  if (key === "cir") return t.charCodeAt(0) - 0x2460 + 1;
+  if (key === "rom") { for (i = 0; i < HK_ROMAN_ORDER.length; i++) if (t.charAt(0) === HK_ROMAN_ORDER[i]) return i + 1; return null; }
+  if (key === "par" || key === "kana" || key === "alp") {
+    i = /^[（(]/.test(t) ? 1 : 0;
+    while (i < t.length && /[\s　]/.test(t.charAt(i))) i++;
+    c = t.charAt(i);
+    if (key === "kana") { var kk = HK_KANA_ORDER.indexOf(c); return kk >= 0 ? kk + 1 : null; }
+    if (key === "alp") { var cc = toHanDigits(c).toLowerCase().charCodeAt(0); if (cc >= 0xFF41) cc -= 0xFF41 - 97; return cc >= 97 && cc <= 122 ? cc - 96 : null; }
+    if (HK_KANJI_ORDER.indexOf(c) >= 0) return HK_KANJI_ORDER.indexOf(c) + 1;
+  }
+  if (key === "kan") { var kj = HK_KANJI_ORDER.indexOf(t.charAt(0)); return kj >= 0 ? kj + 1 : null; }
+  // 数字: 最後のまとまり (「1-2」「1.2」「2 -3」なら最後の数)
+  var m = t.match(/^[（(]?[\s　]*[0-9０-９]+([\s　]*[-－‐−.．][\s　]*[0-9０-９]+)*/);
+  if (!m) return null;
+  var parts = toHanDigits(m[0]).split(/[^0-9]+/), q;
+  for (q = parts.length - 1; q >= 0; q--) if (parts[q] !== "") return parseInt(parts[q], 10);
+  return null;
+}
+
+// 番号で見出しと判定できる行の番号の形 (Word の見出しスタイルがない原稿の段落だけ) / なければ null
+function _textHeadKey(it, t) {
+  if (!it || !it.block || it.isList || it.isTable || it.isBox || it.level > 0) return null;
+  if (headingDepthByText(t) === 0) return null;
+  var k = headingKey(t);
+  return k === "words" || k === "chap" || k === "sec" ? null : k;
+}
+// 見出しの番号の形の並び (stack) から深さを決める。stack は書き換える
+function _stackDepth(stack, key) {
+  var i;
+  if (key === "words") { stack.length = 0; stack.push("words"); return 1; }
+  for (i = 0; i < stack.length; i++) if (stack[i] === key) { stack.length = i + 1; return Math.min(i + 1, 3); }
+  // 「はじめに」の次の「1．」は同じ階層
+  if (stack.length === 1 && stack[0] === "words" && !NEW_HKEYS[key] && key !== "d2" && key !== "d3" && key !== "hy" && key !== "sec") { stack[0] = key; return 1; }
+  stack.push(key);
+  return Math.min(stack.length, 3);
+}
 
 // 「1969 年から…」「3 名が…」のような、数と単位で始まる文 (見出しの番号ではない)
 var RE_NUM_COUNTER = /^[0-9０-９]+[\s　]*(年|月|日|名|人|本|件|歳|回|個|か所|ヶ|カ|%|％)/;
@@ -2721,7 +2803,7 @@ function headingDepthByText(t) {
   if (/[。．]$/.test(t) && !/^[0-9０-９]+[．.]$/.test(t)) return 0;
   if (RE_H_SUB2.test(t)) return 3;
   if (RE_H_SUB.test(t)) return 2;
-  if (RE_H_HYPHEN.test(t)) return 2;
+  if (RE_H_HYPHEN.test(t) && !RE_RANGE_COUNTER.test(t)) return 2;
   if (RE_H_SECTION.test(t)) return 2;
   if (RE_H_CHAPTER.test(t)) return 1;
   if (RE_H_ROMAN.test(t) && t.length <= 50) return 1;
@@ -2753,6 +2835,24 @@ function headingDepthByStyle(name) {
 // 戻り値: 役割の配列
 function classifySequence(items) {
   var roles = [], i, it, t, st = "front", mode = "body", haveTitle = false, depth, lastFig = -10, styleHinted = false;
+  // 番号の形による見出しの階層 (原稿の段落だけ)。「（1）」「①」などが続けて並ぶ所は列挙なので見出しにしない
+  var hkStack = [], notHead = {}, cand = [], ci, cj;
+  // 「1．」の形でも、本文をはさまずに同じ形の行が続く所 (「1．○○」「2．○○」と並べた列挙) は見出しにしない
+  var tkey = [];
+  for (i = 0; i < items.length; i++) {
+    var tt = trimWS(items[i].text);
+    cand.push(_newKeyCandidate(items[i], tt));
+    tkey.push(cand[i] !== null ? cand[i] : _textHeadKey(items[i], tt));
+  }
+  for (i = 0; i < items.length; i++) {
+    if (tkey[i] === null) continue;
+    for (ci = i - 1; ci >= 0 && trimWS(items[ci].text) === "" && !items[ci].isTable && !items[ci].isImage; ci--) {}
+    for (cj = i + 1; cj < items.length && trimWS(items[cj].text) === "" && !items[cj].isTable && !items[cj].isImage; cj++) {}
+    var vi = headingNumValue(trimWS(items[i].text), tkey[i]);
+    if (vi === null) continue;
+    if (ci >= 0 && tkey[ci] === tkey[i] && headingNumValue(trimWS(items[ci].text), tkey[ci]) === vi - 1) notHead[i] = true;
+    if (cj < items.length && tkey[cj] === tkey[i] && headingNumValue(trimWS(items[cj].text), tkey[cj]) === vi + 1) notHead[i] = true;
+  }
   for (i = 0; i < items.length; i++) {
     it = items[i];
     t = trimWS(it.text);
@@ -2767,13 +2867,19 @@ function classifySequence(items) {
     // 長い見出し (50字を超える) でも、番号で始まり段落全体が太字なら見出し (Word の原稿)
     if (depth === 0 && t.length > 50 && t.length <= 120 && !/[。．]$/.test(t) && _wholeBold(it)) depth = headingDepthByText(t.substring(0, 50));
     // 全角スペースで字下げした長めの段落は本文
-    if (depth > 0 && it.text.charAt(0) === "　" && t.length > 15) depth = 0;
+    // (「第三節　…」「第四章　…」のように、全角スペースで中央に寄せた章・節の見出しは除く)
+    if (depth > 0 && it.text.charAt(0) === "　" && t.length > 15 &&
+        !((RE_H_CHAPTER.test(t) || RE_H_SECTION.test(t)) && t.length <= 50 && !/[。．]$/.test(t))) depth = 0;
     // Word の箇条書き (「1. データの収集」など) は、見出しスタイルでなければ見出しにしない
     if (it.isList && !(it.level > 0)) depth = 0;
     if (it.level > 0 && t.length <= 80) depth = depth > 0 ? depth : Math.min(it.level, 3);
     // 前回号の段落はスタイル名 (大見出し・中見出し…) をいちばん信用する
     var sd = headingDepthByStyle(it.style);
     if (sd > 0 && t.length <= 80) { depth = sd; styleHinted = true; }
+    // 番号の形による階層 (Word の見出しスタイル・前回号のスタイル名がないとき)
+    var hk = it.block && sd === 0 ? headingKey(t) : null, byLevel = it.level > 0 && depth > 0;
+    if (depth === 0 && cand[i] !== null && !notHead[i] && (hkStack.length > 0 || _wholeBold(it))) depth = -1;
+    if (depth > 0 && notHead[i] && sd === 0 && !(it.level > 0)) depth = 0;
 
     if (st !== "body" && st !== "done") {
       // 最初の段落が見出しなら、題目などの前付けはこのテキストに含まれていない
@@ -2797,9 +2903,20 @@ function classifySequence(items) {
     // ---- 本文以降 ----
     if (RE_REF_TITLE.test(t)) { roles.push("refTitle"); mode = "ref"; continue; }
     if (RE_NOTE_TITLE.test(t)) { roles.push("noteTitle"); mode = "note"; continue; }
+    if (depth < 0 && mode !== "body") depth = 0;
     if (mode === "ref" && depth > 0 && !/^([0-9０-９]|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]|第|付録|補論|Appendix)/i.test(t) && !RE_H_WORDS.test(t)) {
       roles.push("refSub"); continue;
     }
+    if (depth !== 0 && it.block && !(mode === "note" && RE_NOTE_ITEM.test(t)) && !(mode === "ref" && !(it.level > 0))) {
+      if (byLevel || sd > 0) {
+        // Word の見出しスタイルで決まった見出し: 番号の形をその階層に覚えておく
+        hkStack.length = Math.min(hkStack.length, depth - 1);
+        while (hkStack.length < depth - 1) hkStack.push("L" + (hkStack.length + 1));
+        hkStack.push(hk !== null ? hk : "L" + depth);
+      } else if (hk !== null) depth = _stackDepth(hkStack, hk);
+      else if (depth < 0) depth = 0;
+    }
+    if (depth < 0) depth = 0;
     if (depth > 0 && !(mode === "note" && RE_NOTE_ITEM.test(t))) {
       // 参考文献の欄の「1 Smith (2000)…」のような数字始まりの行は文献。
       // Word の見出しスタイルが付いているか、付録・章などで始まるときだけ見出しに戻す
@@ -3199,6 +3316,8 @@ function readHeadingNumber(t) {
 function _normHeading(t, role, p) {
   var h = readHeadingNumber(t), num;
   if (h === null) return t;
+  // 「2 -3　統計解析」「1-2．方法」のような番号は変えない
+  if (/^[-－‐−]/.test(t.substring(h.end)) || /^[\s　]*[-－‐−]/.test(t.substring(h.numText.length))) return t;
   // 番号の形 (「1．」か「1.1」か) で整える。種類 (大見出し/中見出し) とは限らず一致しないため
   if (h.nums.length === 1) {
     // 「1．はじめに」「1 はじめに」の形だけ (「2020年…」のような数字始まりの文は変えない)
@@ -3289,11 +3408,14 @@ function buildItems(ms, p) {
     }
   }
 
-  var noteInsertAt = -1;
+  var noteInsertAt = -1, emptyAt = -1;
   for (i = 0; i < seq.length; i++) {
     var role = roles[i];
     b = seq[i].block;
-    if (role === "empty") continue;
+    // 原稿の空行 (空の段落): 次に入る段落に印を付けておく (後ろで空行にする)
+    if (emptyAt >= 0 && items.length > emptyAt) { items[emptyAt]._wordBlank = true; emptyAt = -1; }
+    if (role === "empty") { if (emptyAt < 0) emptyAt = -2; continue; }
+    if (emptyAt === -2) emptyAt = items.length;
     if (role === "refTitle" && noteInsertAt < 0) noteInsertAt = items.length;
     if (role === "table") {
       if (b.lostRefs) warnings.push("表の中の表にある注 " + b.lostRefs + " 件は取り込めませんでした (表の中の注番号を確認してください)");
@@ -3439,16 +3561,22 @@ function buildItems(ms, p) {
     if (noteInsertAt < 0) noteInsertAt = items.length;
     items = items.slice(0, noteInsertAt).concat(noteItems, items.slice(noteInsertAt));
   }
-  // 前回号で空行が入っていた種類の段落の前に空行を入れる
-  var withBlanks = [], w;
+  if (emptyAt >= 0 && items.length > emptyAt) items[emptyAt]._wordBlank = true;
+  // 前回号で空行が入っていた種類の段落の前に空行を入れる。
+  // 原稿で空行を入れてある所 (本文の流れの中。見出しの前後・前付けは段落スタイルに任せる) にも空行を入れる
+  var withBlanks = [], w, wordBlanks = 0;
   for (w = 0; w < items.length; w++) {
     var prevItem = withBlanks.length > 0 ? withBlanks[withBlanks.length - 1] : null;
     if (p.blankBefore[items[w].role] && prevItem !== null && prevItem.role !== "blank" && !HEADINGISH[prevItem.role]) {
       withBlanks.push({ role: "blank", forRole: items[w].role, text: "", refs: [] });
+    } else if (items[w]._wordBlank && items[w].role !== "blank" && prevItem !== null && prevItem.role !== "blank" && !HEADINGISH[prevItem.role] &&
+               !NO_WORD_BLANK[items[w].role] && !NO_WORD_BLANK[prevItem.role]) {
+      withBlanks.push({ role: "blank", forRole: items[w].role, text: "", refs: [], wordBlank: true });
+      wordBlanks++;
     }
     withBlanks.push(items[w]);
   }
-  return { items: withBlanks, notes: noteOrder.length, footnotes: footnotes, warnings: warnings };
+  return { items: withBlanks, notes: noteOrder.length, footnotes: footnotes, warnings: warnings, wordBlanks: wordBlanks };
 }
 
 // 表の中の注番号を、表の中の順 (行ごとに左から) に並べる
@@ -4257,6 +4385,11 @@ function confirmDialog(built, p, styleMap, styleNames, info) {
     bFmt.alignment = "left";
     bFmt.onClick = function () { if (fmtMapDialog(info.fmt)) fmtText.text = fmtSummary(); };
   }
+  var blankBox = null;
+  if (built.wordBlanks > 0) {
+    blankBox = w.add("checkbox", undefined, "原稿の空行 (Word で1行空けてある所) " + built.wordBlanks + " か所を、空行として残す");
+    blankBox.value = true;
+  }
   var showAll = w.add("checkbox", undefined, "本文・注・参考文献の段落もすべて表示する");
   var lb = w.add("listbox", undefined, undefined, {
     numberOfColumns: 3, showHeaders: true,
@@ -4371,6 +4504,7 @@ function confirmDialog(built, p, styleMap, styleNames, info) {
   ok.onClick = function () {
     var q;
     for (q = 0; q < punctBoxes.length; q++) punctBoxes[q].change.apply = punctBoxes[q].box.value;
+    built.keepWordBlanks = blankBox === null || blankBox.value;
     w.close(1);
   };
   cancel.onClick = function () { w.close(2); };
@@ -5908,6 +6042,12 @@ function main() {
     return;
   }
   var pu, punctReport = [];
+  // 原稿の空行を残さないときは、空行を除く
+  if (built.keepWordBlanks === false) {
+    var kb = [], kq;
+    for (kq = 0; kq < built.items.length; kq++) if (!built.items[kq].wordBlank) kb.push(built.items[kq]);
+    built.items = kb;
+  } else if (built.wordBlanks > 0) punctReport.push("原稿の空行 " + built.wordBlanks + " か所を空行として入れました。");
   for (pu = 0; pu < punct.length; pu++) {
     if (!punct[pu].apply) continue;
     unifyPunct(built, punct[pu]);

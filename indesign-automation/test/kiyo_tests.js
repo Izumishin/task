@@ -1310,6 +1310,30 @@ console.log('EMF pdf / anchored images / long tables:');
   check('表の続きだけが入った枠は空とみなさない (ページの追加を止めない・ページを消さない)', FH.frameHasContent(frA) && FH.frameHasContent(frB) && !FH.frameHasContent(frC));
 }
 
+// ---- 番号の形による見出しの階層・原稿の空行 ----
+console.log('heading levels by numbering / blank lines:');
+{
+  const hDoc = `<?xml version="1.0"?><w:document ${W}><w:body>${P('見出しの階層の論文')}${P('山田太郎')}
+${P('1．はじめに')}${P('　本文。')}${P('')}${P('　空行のあとの本文。')}
+${P('2．方法')}${P('')}${P('　見出しの直後の空行は入れない。')}${P('2 -1　対象者')}${P('　本文。')}${P('（1）調査の手順')}${P('　本文。')}${P('（2）分析')}${P('　本文。')}
+${P('　次の3つである。')}${P('1．デザイン')}${P('2．サイズ')}${P('3．価格')}${P('　以上である。')}
+${P('（1）東京')}${P('（2）大阪')}${P('　本文。')}
+${P('3．結果')}${P('　本文。')}${P('①まとめ')}${P('　本文。')}${P('ア．補足')}${P('　本文。')}<w:sectPr/></w:body></w:document>`;
+  const hb = buildItems(readDocxManuscript(makeZip([['word/document.xml', hDoc]]).toString('latin1')), defaultProfile());
+  const hs = hb.items.filter(i => i.role !== 'blank' || i.wordBlank).map(i => i.role + ':' + i.text.replace(/^　/, ''));
+  const R = t => (hs.find(x => x.indexOf(':' + t) >= 0) || '').split(':')[0];
+  check('「1．」の下の「2 -1」は中見出し、その下の「（1）」は小見出し', R('1．はじめに') === 'h1' && R('2 -1　対象者') === 'h2' && R('（1）調査の手順') === 'h3' && R('（2）分析') === 'h3', hs.join(' / '));
+  check('「2 -1」の番号は書き換えない (「2．-1」にしない)', hs.indexOf('h2:2 -1　対象者') >= 0, hs.join(' / '));
+  check('次の大見出しのあとの「①」は、そのすぐ下の階層 (中見出し)、「ア．」はその下', R('3．結果') === 'h1' && R('①まとめ') === 'h2' && R('ア．補足') === 'h3', hs.join(' / '));
+  check('「1．」「2．」「3．」と本文をはさまずに並べた列挙は見出しにしない', R('1．デザイン') === 'body' && R('2．サイズ') === 'body' && R('3．価格') === 'body', hs.join(' / '));
+  check('「（1）」「（2）」と並べた列挙も見出しにしない', R('（1）東京') === 'body' && R('（2）大阪') === 'body', hs.join(' / '));
+  check('本文の中の原稿の空行は空行として入れる (見出しの直後の空行は入れない)', hs.join(' / ').indexOf('body:本文。 / blank: / body:空行のあとの本文。') >= 0 &&
+        hs.join(' / ').indexOf('h1:2．方法 / body:見出しの直後の空行は入れない。') >= 0 && hb.wordBlanks === 1, hs.join(' / ') + ' / ' + hb.wordBlanks);
+  check('見出しの番号の値を読む', headingNumValue('2 -3　統計', 'hy') === 3 && headingNumValue('（12）x', 'par') === 12 && headingNumValue('③東京', 'cir') === 3 &&
+        headingNumValue('イ．方法', 'kana') === 2 && headingNumValue('Ⅳ．考察', 'rom') === 4);
+  check('「10-20 名」のような範囲は見出しにしない', headingDepthByText('10-20 名が回答') === 0 && headingDepthByText('1-2．方法') === 2);
+}
+
 // ---- InDesign の古い JavaScript で使えない予約語 ----
 console.log('ExtendScript:');
 const reservedHits = require('./es3_reserved')(src);
