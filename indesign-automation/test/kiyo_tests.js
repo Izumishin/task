@@ -1354,6 +1354,7 @@ console.log('regexp lookahead:');
   check('先読み「(?!…)」「(?=…)」を正規表現に使っていない (InDesign では「2.1」が大見出しになっていた)', bad.length === 0, bad.map(b => b[0]).join(','));
   check('「2.1」は中見出し・「2.1.3」は小見出し・「2．」は大見出しの番号', headingDepthByText('2.1　対象と資料') === 2 && headingDepthByText('２．１　対象') === 2 &&
         headingDepthByText('2.1.3　詳細') === 3 && headingDepthByText('2．方法') === 1 && headingKey('2.1　対象と資料') === 'd2');
+  check('自己診断 (見出しの判定) に問題がない', selfCheckHeadings().length === 0, JSON.stringify(selfCheckHeadings()));
   check('ローマ数字の見出し', headingDepthByText('Ⅱ．方法') === 1 && headingDepthByText('IV. Results') === 1 && headingDepthByText('Ideas and results') === 0);
 }
 

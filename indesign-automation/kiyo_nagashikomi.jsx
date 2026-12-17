@@ -12,7 +12,7 @@
 // 対応: InDesign CS6〜2025 (Windows / Mac)
 
 // スクリプトの版 (確認画面の題に出す。どの版で流し込んだかを確かめるため)
-var SCRIPT_VERSION = "2026-12-17 見出し修正版2";
+var SCRIPT_VERSION = "2026-12-17 見出し修正版3";
 
 // ===== CORE BEGIN =====
 // このセクションは InDesign に依存しない処理。Node.js のテスト (test/kiyo_tests.js) からも読み込む。
@@ -4040,6 +4040,22 @@ function makeIndexMapper(text) {
   return function (x) { return x - pre[x]; };
 }
 
+// 自己診断: この JavaScript の環境で、見出しの判定が正しく動くか (InDesign でだけ違う動きをすることがあるため)
+// 戻り値: うまくいかなかった項目の説明の配列 (空なら問題なし)
+function selfCheckHeadings() {
+  var out = [];
+  try {
+    if (headingDepthByText("2.1　対象と資料") !== 2) out.push("2.1→" + headingDepthByText("2.1　対象と資料"));
+    if (headingDepthByText("2.1.　対象と資料") !== 2) out.push("2.1.→" + headingDepthByText("2.1.　対象と資料"));
+    if (headingKey("2.1　対象と資料") !== "d2") out.push("key=" + headingKey("2.1　対象と資料"));
+    var items = [], tx = ["ある論文", "山田太郎", "1．はじめに", "　本文です。", "2．方法", "　本文です。", "2.1　対象", "　本文です。"], k;
+    for (k = 0; k < tx.length; k++) items.push({ text: tx[k], level: 0, isTable: false, isImage: false, block: { type: "p", text: tx[k] } });
+    var rr = classifySequence(items).join(",");
+    if (rr.indexOf("h1,body,h1,body,h2") < 0) out.push("roles=" + rr);
+  } catch (e) { out.push("error=" + e.message); }
+  return out;
+}
+
 // ===== CORE END =====
 
 // ============================================================
@@ -6008,6 +6024,8 @@ function main() {
     if (!styleMap.tableBody && /表.*(明朝|本文)/.test(sty.names[tn0])) styleMap.tableBody = sty.names[tn0];
   }
   var notes = [];
+  var sc = selfCheckHeadings();
+  if (sc.length > 0) notes.push("※ 自己診断で見出しの判定の問題が見つかりました (この画面を送ってください): " + sc.join(" / "));
   if (profile.learnedFrom === 0) notes.push("※ 前回号の体裁を学習できなかったため、スタイル名から推測しています。");
   if (front) notes.push("※ 題目〜キーワードは、別のテキストボックス(前回号で題目があった所)に入れます。");
   if (tailStart >= 0) notes.push("※ 英文要旨の部分は原稿にないため、前回号のまま残します。");
