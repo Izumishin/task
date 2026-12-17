@@ -12,7 +12,7 @@
 // 対応: InDesign CS6〜2025 (Windows / Mac)
 
 // スクリプトの版 (確認画面の題に出す。どの版で流し込んだかを確かめるため)
-var SCRIPT_VERSION = "2026-12-17 見出し修正版";
+var SCRIPT_VERSION = "2026-12-17 見出し修正版2";
 
 // ===== CORE BEGIN =====
 // このセクションは InDesign に依存しない処理。Node.js のテスト (test/kiyo_tests.js) からも読み込む。
@@ -1307,7 +1307,18 @@ function _omSpace(out, st) {
   if (l !== "" && !_omIsSpace(l)) _omEmit(out, OM_SPACE, _omFmt(st, false, false));
 }
 // 関数名 (max・log など)。前の文字との間を少し空ける
-var RE_OM_FUNC = /^(max|min|sup|inf|lim|log|ln|exp|sin|cos|tan|det|arg|Pr|var|Var|Cov|corr|plim)(?![A-Za-z])/;
+// (先読み「(?!…)」を使わない。関数名の直後が英字でないことは別に確かめる)
+var RE_OM_FUNC_HEAD = /^(max|min|sup|inf|lim|log|ln|exp|sin|cos|tan|det|arg|Pr|var|Var|Cov|corr|plim)/;
+var RE_OM_FUNC = { test: function (t) {
+  var m = RE_OM_FUNC_HEAD.exec(t), k, len = -1;
+  if (!m) return false;
+  // 一致した長さは、取り出し (m[1]) を使わずに m[0] から (InDesign では取り出しが空になることがある)
+  len = String(m[0]).length;
+  for (k = len; k >= 2; k--) {
+    if (/^(max|min|sup|inf|lim|log|ln|exp|sin|cos|tan|det|arg|Pr|var|Var|Cov|corr|plim)$/.test(t.substring(0, k)) && !/[A-Za-z]/.test(t.charAt(k))) return true;
+  }
+  return false;
+} };
 
 // <m:r> (数式の中の文字)
 function _omRun(node, out, st) {
@@ -2697,8 +2708,22 @@ function toZenDigits(s) {
 }
 
 var RE_H_NUM = /^[0-9０-９]+[\s　]*[．.、][\s　]*\S|^[0-9０-９]+[\s　]+\S/;
-var RE_H_SUB = /^[0-9０-９]+[.．][0-9０-９]+(?![.．][0-9０-９])/;
-var RE_H_SUB2 = /^[0-9０-９]+[.．][0-9０-９]+[.．][0-9０-９]+/;
+// 「2.1」「2.1.3」のような番号 (いくつ数字が並ぶか)。InDesign の正規表現は先読み「(?!…)」を正しく扱えないことが
+// あり、「2.1」が「2．」と同じ大見出しの形と判定されていたので、正規表現を使わずに数える
+function headingNumDepth(t) {
+  var i = 0, n = t.length, groups = 0;
+  while (true) {
+    var st = i;
+    while (i < n && _isDigitChar(t.charAt(i))) i++;
+    if (i === st) break;
+    groups++;
+    if (i + 1 < n && (t.charAt(i) === "." || t.charAt(i) === "\uFF0E") && _isDigitChar(t.charAt(i + 1))) { i++; continue; }
+    break;
+  }
+  return groups;
+}
+var RE_H_SUB = { test: function (t) { return headingNumDepth(t) === 2; } };
+var RE_H_SUB2 = { test: function (t) { return headingNumDepth(t) >= 3; } };
 var RE_H_WORDS = /^(はじめに|序論|序章|序|おわりに|結論|結語|まとめ|むすび|むすびにかえて|謝辞|付記|補論)$/;
 var RE_REF_TITLE = /^([0-9０-９]+[．.\s　]*)?(参考文献|引用文献|参考・引用文献|引用・参考文献|注・参考文献|注および参考文献|注と参考文献|参考文献・注|参考文献および注|文献|文献一覧|文献リスト|References?|Bibliography)$/i;
 var RE_NOTE_TITLE = /^[《〈【［\[(（]?[\s　]*(注|註|注釈|脚注|Notes?)[\s　]*[》〉】］\])）]?$/i;
@@ -2716,7 +2741,7 @@ var RE_SUBTITLE = /^[―—－‐\-〜～─━].*[―—－‐\-〜～─━]$/
 // 見出しの深さ (番号の付き方から)。見出しらしくなければ 0
 var RE_H_CHAPTER = /^第[0-9０-９一二三四五六七八九十百]+章/;
 var RE_H_SECTION = /^第[0-9０-９一二三四五六七八九十]+節/;
-var RE_H_ROMAN = /^([ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ]+|(?:I|II|III|IV|V|VI|VII|VIII|IX|X|XI|XII)(?=[.．]))[\s　]*[．.、]?[\s　]*\S/;
+var RE_H_ROMAN = /^([ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ]+[\s　]*[．.、]?|(?:XII|XI|X|IX|VIII|VII|VI|V|IV|III|II|I)[.．])[\s　]*\S/;
 // 「1-2　方法」「1-2．方法」「2 -3　統計解析」(間に空白があっても)
 var RE_H_HYPHEN = /^[0-9０-９]+[\s　]*[-－‐−][\s　]*[0-9０-９]+[\s　]*[．.]?[\s　]*[^\s　0-9０-９]/;
 var RE_RANGE_COUNTER = /^[0-9０-９]+[\s　]*[-－‐−~～][\s　]*[0-9０-９]+[\s　]*(年|月|日|名|人|歳|回|件|本|%|％|頁|ページ|p\.?|pp)/;

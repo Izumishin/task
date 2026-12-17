@@ -1347,6 +1347,16 @@ ${P('3．結果', '1')}${P('　本文。')}${P('謝辞', '1')}${P('　本文。'
         hi.filter(i => /^h/.test(i.role)).map(i => i.role + ':' + i.text).join(' / '));
 }
 
+// ---- InDesign の正規表現で正しく動かない書き方 (先読み・後読み) を使っていない ----
+console.log('regexp lookahead:');
+{
+  const bad = src.split('\n').map((l, i) => [i + 1, l]).filter(([, l]) => !/^\s*\/\//.test(l) && /\(\?[!=<]/.test(l.replace(/\/\/.*$/, '')));
+  check('先読み「(?!…)」「(?=…)」を正規表現に使っていない (InDesign では「2.1」が大見出しになっていた)', bad.length === 0, bad.map(b => b[0]).join(','));
+  check('「2.1」は中見出し・「2.1.3」は小見出し・「2．」は大見出しの番号', headingDepthByText('2.1　対象と資料') === 2 && headingDepthByText('２．１　対象') === 2 &&
+        headingDepthByText('2.1.3　詳細') === 3 && headingDepthByText('2．方法') === 1 && headingKey('2.1　対象と資料') === 'd2');
+  check('ローマ数字の見出し', headingDepthByText('Ⅱ．方法') === 1 && headingDepthByText('IV. Results') === 1 && headingDepthByText('Ideas and results') === 0);
+}
+
 // ---- InDesign の古い JavaScript で使えない予約語 ----
 console.log('ExtendScript:');
 const reservedHits = require('./es3_reserved')(src);
