@@ -4749,6 +4749,19 @@ function extractImages(doc, ms, items, docxName) {
   return out;
 }
 
+// その段落がある枠の、1段の幅 (横組のとき)。分からなければ 0
+function columnWidthAt(para) {
+  try {
+    var tf = para.parentTextFrames[0];
+    if (!tf || !tf.isValid) return 0;
+    if (tf.parentStory.storyPreferences.storyOrientation === StoryHorizontalOrVertical.VERTICAL) return 0;
+    var fb = tf.geometricBounds, pr = tf.textFramePreferences;
+    var cols = pr.textColumnCount || 1, gut = pr.textColumnGutter || 0, ins = pr.insetSpacing, il = 0, ir = 0;
+    if (ins instanceof Array) { il = ins[1]; ir = ins[3]; }
+    return ((fb[3] - fb[1]) - il - ir - gut * (cols - 1)) / cols;
+  } catch (e) { return 0; }
+}
+
 // 画像の枠を段の幅(と枠の高さの6割)に収める
 function fitInlineGraphic(rect, ip) {
   try {
@@ -5403,8 +5416,10 @@ function applyToStory(doc, story, tailStart, built, styleNames, styleObjs, ctx, 
     }
     try {
       para = story.paragraphs[pi];
-      var hadCR = para.contents.charAt(para.contents.length - 1) === "\r";
-      para.contents = hadCR ? "\r" : "";
+      // 目印の段落を空にする。本文の最後の段落 (後ろに改行がない) のときも改行を残す。
+      // (最後の段落を空にすると InDesign では段落として数えられなくなり、表・図を入れる所がなくなる。
+      //  巻末の表が消えていたのはこのため)
+      para.contents = "\r";
       para = story.paragraphs[pi];
       if (it.role === "math") {
         if (placeMathPdfs(para, it, ctx)) { nPdf++; it.mathPlaced = true; }
@@ -5442,7 +5457,15 @@ function applyToStory(doc, story, tailStart, built, styleNames, styleObjs, ctx, 
           } else {
             tbl = para.insertionPoints[0].tables.add({ headerRowCount: 1, bodyRowCount: 1, columnCount: 2 });
           }
-          fillTable(tbl, it.table.rows, it.table.widths, ctx.tableTemplate ? ctx.tableTemplate.width : 0, it.table.merges);
+          // 表の幅は前回号の表の幅。ただし段の幅より広ければ段の幅にする (2段組の紙面など)
+          var tW = ctx.tableTemplate ? ctx.tableTemplate.width : 0, colW = columnWidthAt(story.paragraphs[pi]);
+          if (tW > 0 && colW > 0 && tW > colW) tW = colW;
+          fillTable(tbl, it.table.rows, it.table.widths, tW, it.table.merges);
+          if (!(it.table.widths && it.table.widths.length === tbl.columns.length) && tW > 0) {
+            var tw0 = 0, tc;
+            for (tc = 0; tc < tbl.columns.length; tc++) tw0 += tbl.columns[tc].width;
+            if (tw0 > tW) for (tc = 0; tc < tbl.columns.length; tc++) { try { tbl.columns[tc].width = tbl.columns[tc].width * tW / tw0; } catch (eW) {} }
+          }
           // 表の見出し行・表の中の文字の段落スタイル (選んであれば。前回号の表の文字の書体などの上書きも消える)
           if (ctx.tableHeadPS || ctx.tableBodyPS) applyTableParaStyles(tbl, ctx);
           else if (!ctx.tableTemplate) styleNewTable(tbl, ctx);
