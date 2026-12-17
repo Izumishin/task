@@ -11,6 +11,9 @@
 // 学習して、同じ体裁で今回の原稿を組みます。詳しくは README.md を参照。
 // 対応: InDesign CS6〜2025 (Windows / Mac)
 
+// スクリプトの版 (確認画面の題に出す。どの版で流し込んだかを確かめるため)
+var SCRIPT_VERSION = "2026-12-17 見出し修正版";
+
 // ===== CORE BEGIN =====
 // このセクションは InDesign に依存しない処理。Node.js のテスト (test/kiyo_tests.js) からも読み込む。
 // bin: 1文字=1バイトのバイナリ文字列
@@ -4330,7 +4333,7 @@ function confirmDialog(built, p, styleMap, styleNames, info) {
       " 件 / 本文 " + (cnt.body || 0) + " 段落";
   }
 
-  w = new Window("dialog", "紀要の流し込み — 内容の確認");
+  w = new Window("dialog", "紀要の流し込み — 内容の確認 (" + SCRIPT_VERSION + ")");
   w.orientation = "column";
   w.alignChildren = "fill";
   var sumText = w.add("statictext", undefined, summaryText(), { multiline: true });
