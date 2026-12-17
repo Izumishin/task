@@ -2908,8 +2908,10 @@ function classifySequence(items) {
       roles.push("refSub"); continue;
     }
     if (depth !== 0 && it.block && !(mode === "note" && RE_NOTE_ITEM.test(t)) && !(mode === "ref" && !(it.level > 0))) {
-      if (byLevel || sd > 0) {
-        // Word の見出しスタイルで決まった見出し: 番号の形をその階層に覚えておく
+      // 番号の付いた見出しは、Word の見出しスタイルより番号の形を優先する
+      // (「1．」「2.1」のどちらにも「見出し 1」を付けた原稿があるため)。番号のない見出しは Word のスタイルの階層
+      if (sd > 0 || (byLevel && hk === null)) {
+        // Word の見出しスタイル (か前回号のスタイル名) で決まった見出し: その階層を覚えておく
         hkStack.length = Math.min(hkStack.length, depth - 1);
         while (hkStack.length < depth - 1) hkStack.push("L" + (hkStack.length + 1));
         hkStack.push(hk !== null ? hk : "L" + depth);

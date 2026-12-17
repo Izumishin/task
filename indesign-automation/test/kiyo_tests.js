@@ -1334,6 +1334,19 @@ ${P('3．結果')}${P('　本文。')}${P('①まとめ')}${P('　本文。')}${
   check('「10-20 名」のような範囲は見出しにしない', headingDepthByText('10-20 名が回答') === 0 && headingDepthByText('1-2．方法') === 2);
 }
 
+// ---- すべての見出しに Word の「見出し 1」が付いた原稿 ----
+console.log('headings all styled Heading 1:');
+{
+  const H1S = `<?xml version="1.0"?><w:styles ${W}><w:style w:type="paragraph" w:styleId="1"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style></w:styles>`;
+  const hd = `<?xml version="1.0"?><w:document ${W}><w:body>${P('ある町の死亡統計')}${P('山田太郎')}
+${P('1．緒言', '1')}${P('　本文。')}${P('2．方法', '1')}${P('　本文。')}${P('2.1　対象と資料', '1')}${P('　本文。')}${P('2.2　全国との比較', '1')}${P('　本文。')}
+${P('3．結果', '1')}${P('　本文。')}${P('謝辞', '1')}${P('　本文。')}<w:sectPr/></w:body></w:document>`;
+  const hi = buildItems(readDocxManuscript(makeZip([['word/document.xml', hd], ['word/styles.xml', H1S]]).toString('latin1')), defaultProfile()).items;
+  const RL = t => (hi.find(i => i.text.indexOf(t) >= 0) || {}).role;
+  check('「1．」「2.1」のどちらにも「見出し 1」が付いていても、「2.1」は中見出し', RL('緒言') === 'h1' && RL('方法') === 'h1' && RL('対象と資料') === 'h2' && RL('全国との比較') === 'h2' && RL('結果') === 'h1' && RL('謝辞') === 'h1',
+        hi.filter(i => /^h/.test(i.role)).map(i => i.role + ':' + i.text).join(' / '));
+}
+
 // ---- InDesign の古い JavaScript で使えない予約語 ----
 console.log('ExtendScript:');
 const reservedHits = require('./es3_reserved')(src);
