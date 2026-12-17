@@ -12,7 +12,7 @@
 // 対応: InDesign CS6〜2025 (Windows / Mac)
 
 // スクリプトの版 (確認画面の題に出す。どの版で流し込んだかを確かめるため)
-var SCRIPT_VERSION = "2026-12-17 見出し修正版3";
+var SCRIPT_VERSION = "2026-12-17 見出し修正版4";
 
 // ===== CORE BEGIN =====
 // このセクションは InDesign に依存しない処理。Node.js のテスト (test/kiyo_tests.js) からも読み込む。
@@ -1188,7 +1188,7 @@ function _ommlTree(xml) {
       nm = tag.substring(1);
       var d = stack.length - 1;
       while (d > 0 && stack[d].name !== nm) d--;
-      if (d > 0) stack.length = d;
+      if (d > 0) _truncArr(stack, d);
       continue;
     }
     nm = _tagName(tag);
@@ -2549,7 +2549,7 @@ function convertFigureBoxes(blocks, rels, dir, getBin) {
       for (k = 0; k < parts.length; k++) out.push(parts[k]);
     }
   }
-  blocks.length = 0;
+  _truncArr(blocks, 0);
   for (i = 0; i < out.length; i++) blocks.push(out[i]);
   return st;
 }
@@ -2812,10 +2812,16 @@ function _textHeadKey(it, t) {
   return k === "words" || k === "chap" || k === "sec" ? null : k;
 }
 // 見出しの番号の形の並び (stack) から深さを決める。stack は書き換える
+// 配列を n 個に切り詰める。「配列.length = n」は InDesign の JavaScript で正しく動かないことがあるので、pop で減らす
+function _truncArr(a, n) {
+  var guard = 0;
+  while (a.length > n && guard++ < 100000) a.pop();
+  return a;
+}
 function _stackDepth(stack, key) {
   var i;
-  if (key === "words") { stack.length = 0; stack.push("words"); return 1; }
-  for (i = 0; i < stack.length; i++) if (stack[i] === key) { stack.length = i + 1; return Math.min(i + 1, 3); }
+  if (key === "words") { _truncArr(stack, 0); stack.push("words"); return 1; }
+  for (i = 0; i < stack.length; i++) if (stack[i] === key) { _truncArr(stack, i + 1); return Math.min(i + 1, 3); }
   // 「はじめに」の次の「1．」は同じ階層
   if (stack.length === 1 && stack[0] === "words" && !NEW_HKEYS[key] && key !== "d2" && key !== "d3" && key !== "hy" && key !== "sec") { stack[0] = key; return 1; }
   stack.push(key);
@@ -2940,12 +2946,13 @@ function classifySequence(items) {
       // (「1．」「2.1」のどちらにも「見出し 1」を付けた原稿があるため)。番号のない見出しは Word のスタイルの階層
       if (sd > 0 || (byLevel && hk === null)) {
         // Word の見出しスタイル (か前回号のスタイル名) で決まった見出し: その階層を覚えておく
-        hkStack.length = Math.min(hkStack.length, depth - 1);
+        _truncArr(hkStack, Math.min(hkStack.length, depth - 1));
         while (hkStack.length < depth - 1) hkStack.push("L" + (hkStack.length + 1));
         hkStack.push(hk !== null ? hk : "L" + depth);
       } else if (hk !== null) depth = _stackDepth(hkStack, hk);
       else if (depth < 0) depth = 0;
     }
+    if (_hTrace !== null) _hTrace.push(t.substring(0, 6) + ":" + hk + ">" + depth + "[" + hkStack.join("|") + "]");
     if (depth < 0) depth = 0;
     if (depth > 0 && !(mode === "note" && RE_NOTE_ITEM.test(t))) {
       // 参考文献の欄の「1 Smith (2000)…」のような数字始まりの行は文献。
@@ -4042,6 +4049,7 @@ function makeIndexMapper(text) {
 
 // 自己診断: この JavaScript の環境で、見出しの判定が正しく動くか (InDesign でだけ違う動きをすることがあるため)
 // 戻り値: うまくいかなかった項目の説明の配列 (空なら問題なし)
+var _hTrace = null;
 function selfCheckHeadings() {
   var out = [];
   try {
@@ -4050,9 +4058,13 @@ function selfCheckHeadings() {
     if (headingKey("2.1　対象と資料") !== "d2") out.push("key=" + headingKey("2.1　対象と資料"));
     var items = [], tx = ["ある論文", "山田太郎", "1．はじめに", "　本文です。", "2．方法", "　本文です。", "2.1　対象", "　本文です。"], k;
     for (k = 0; k < tx.length; k++) items.push({ text: tx[k], level: 0, isTable: false, isImage: false, block: { type: "p", text: tx[k] } });
+    _hTrace = [];
     var rr = classifySequence(items).join(",");
-    if (rr.indexOf("h1,body,h1,body,h2") < 0) out.push("roles=" + rr);
+    if (rr.indexOf("h1,body,h1,body,h2") < 0) out.push("roles=" + rr + " trace=" + _hTrace.join(" "));
+    var ta = ["a", "b", "c"]; _truncArr(ta, 1);
+    if (ta.length !== 1) out.push("trunc=" + ta.length);
   } catch (e) { out.push("error=" + e.message); }
+  _hTrace = null;
   return out;
 }
 
