@@ -1273,6 +1273,43 @@ console.log('EMF tables:');
   check('組み直した表は結合と列幅の比率も持つ', gTab.merges.length === 1 && gTab.widths.length === 4, JSON.stringify([gTab.merges, gTab.widths]));
 }
 
+// ---- Mac の Word の図 (EMF の中の PDF)・文字のある段落に浮かせた画像・巻末の長い表 ----
+console.log('EMF pdf / anchored images / long tables:');
+{
+  const rec = (type, body) => { const b = Buffer.alloc(8 + body.length); b.writeUInt32LE(type, 0); b.writeUInt32LE(8 + body.length, 4); body.copy(b, 8); return b; };
+  const hdr = Buffer.alloc(88); hdr.writeUInt32LE(1, 0); hdr.writeUInt32LE(88, 4); hdr.write(' EMF', 40, 'latin1');
+  const pdfText = '%PDF-1.4\n1 0 obj << >> endobj\ntrailer << >>\n%%EOF\n';
+  let payload = Buffer.concat([Buffer.from('GDIC', 'latin1'), Buffer.alloc(40), Buffer.from(pdfText, 'latin1')]);
+  payload = Buffer.concat([payload, Buffer.alloc((4 - payload.length % 4) % 4)]);
+  const lenBuf = Buffer.alloc(4); lenBuf.writeUInt32LE(payload.length, 0);
+  const emfPdf = Buffer.concat([hdr, rec(70, Buffer.concat([lenBuf, payload])), rec(14, Buffer.alloc(12))]);
+  const got = emfEmbeddedPdf(emfPdf.toString('latin1'));
+  check('EMF の中に入っている PDF を取り出す (Mac の Word の図)', got === pdfText, JSON.stringify(got));
+  check('PDF の入っていない EMF では null', emfEmbeddedPdf(Buffer.concat([hdr, rec(14, Buffer.alloc(12))]).toString('latin1')) === null);
+  // 表題の段落に浮かせて置いた画像 (wp:anchor) → 表題の直後に図として入る。文字のない段落の画像はこれまでどおり
+  const AW = W + ' xmlns:wp="wp" xmlns:pic="pic"';
+  const pic = (rid, anchor) => `<w:r><w:drawing><wp:${anchor ? 'anchor' : 'inline'}><pic:pic><pic:blipFill><a:blip r:embed="${rid}"/></pic:blipFill></pic:pic></wp:${anchor ? 'anchor' : 'inline'}></w:drawing></w:r>`;
+  const aDoc = `<?xml version="1.0"?><w:document ${AW}><w:body>${P('和製英語の研究動向')}${P('1969 年から 2025 年までの論文を対象として')}${P('山田太郎')}${P('１．序論', 'Heading1')}${P('　本文です。')}
+<w:p><w:r><w:t>表 1：年代別の論文数</w:t></w:r></w:p><w:p>${pic('rId1', false)}</w:p>${P('表 1 から次に指摘できるのは、紀要の論文が多いことである。')}
+<w:p>${pic('rId2', true)}<w:r><w:t>表 2：内容別の論文数</w:t></w:r></w:p>${P('　本文の続き。')}<w:sectPr/></w:body></w:document>`;
+  const aRels = `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.emf"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image2.emf"/></Relationships>`;
+  const aItems = buildItems(readDocxManuscript(makeZip([['word/document.xml', aDoc], ['word/_rels/document.xml.rels', aRels]]).toString('latin1')), defaultProfile()).items.filter(i => i.role !== 'blank');
+  const aseq = aItems.map(i => i.role + ':' + (i.role === 'figure' ? i.image : i.text.replace(/^　/, '')));
+  check('文字のある段落に浮かせて置いた画像も、その段落の直後に図として入る', aseq.join(' / ').indexOf('figCaption:表 2：内容別の論文数 / figure:rId2 / body:本文の続き。') >= 0 &&
+        aseq.join(' / ').indexOf('figCaption:表 1：年代別の論文数 / figure:rId1') >= 0, aseq.join(' / '));
+  check('「表 1 から次に指摘できるのは…」は表題ではなく本文', aseq.indexOf('body:表 1 から次に指摘できるのは、紀要の論文が多いことである。') >= 0, aseq.join(' / '));
+  check('題目の次の「1969 年から…」は副題 (見出しにせず、「1969．年」にも変えない)', aseq[1] === 'subtitle:1969 年から 2025 年までの論文を対象として' && aseq[2] === 'author:山田太郎', aseq.join(' / '));
+  check('「1969 年から」「3 名が」のような数と単位で始まる行は見出しにしない', headingDepthByText('1969 年から 2025 年まで') === 0 && headingDepthByText('3 名が回答した') === 0 && headingDepthByText('2　方法') === 1);
+  // 何ページにもまたがる表の続きの枠: 文字はなくても表の行が入っていれば「空」ではない
+  const fhSrc = ['frameHasContent', 'frameHasTableRows'].map(n => src.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n}\\n'))[0]).join('\n');
+  const FH = new Function(fhSrc + '\nreturn { frameHasContent: frameHasContent };')();
+  const frA = { id: 1 }, frB = { id: 2 }, frC = { id: 3 };
+  const row = fr => ({ cells: [{ insertionPoints: [{ parentTextFrames: fr ? [fr] : [] }] }] });
+  const stT = { tables: [{ rows: [row(frA), row(frA), row(frB), row(null)] }] };
+  [frA, frB, frC].forEach(f => { f.parentStory = stT; f.characters = { length: f === frA ? 5 : 0 }; });
+  check('表の続きだけが入った枠は空とみなさない (ページの追加を止めない・ページを消さない)', FH.frameHasContent(frA) && FH.frameHasContent(frB) && !FH.frameHasContent(frC));
+}
+
 // ---- InDesign の古い JavaScript で使えない予約語 ----
 console.log('ExtendScript:');
 const reservedHits = require('./es3_reserved')(src);

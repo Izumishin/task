@@ -1833,7 +1833,12 @@ function parseDocxBody(xml, styles, collectNotes, onProgress, numbering) {
         para.box = boxNo;
         boxBlocks.push(para);
       } else {
+        var aImgs = para.anchorImgs || [], aq;
+        if (aImgs.length > 0 && !para.image && trimWS(para.text) === "") para.image = aImgs.shift();
         blocks.push(para);
+        for (aq = 0; aq < aImgs.length; aq++) {
+          blocks.push({ type: "p", text: "", styleId: "", level: 0, refs: [], image: aImgs[aq], fmt: [], numId: null, ilvl: null });
+        }
         // この段落に付いていた文字ボックスの中身を、段落の直後に入れる
         var pb;
         for (pb = 0; pb < pendingBoxes.length; pb++) blocks.push(pendingBoxes[pb]);
@@ -1890,6 +1895,12 @@ function parseDocxBody(xml, styles, collectNotes, onProgress, numbering) {
               pendingBoxes.push({ type: "p", text: "", styleId: "", level: 0, refs: [], image: drawCtx.imgs[gi], fmt: [], numId: null, ilvl: null, box: boxNo, groupImg: true });
             }
             if (para !== null) para.image = drawCtx.img0;
+          } else if (drawCtx.anchor && drawCtx.imgs.length > 0 && para !== null) {
+            // 文字のある段落に置いた (浮かせた) 画像: 段落の直後に図として入れる (flushPara で)
+            if (!para.anchorImgs) para.anchorImgs = [];
+            var ai;
+            for (ai = 0; ai < drawCtx.imgs.length; ai++) para.anchorImgs.push(drawCtx.imgs[ai]);
+            para.image = drawCtx.img0;
           }
           drawCtx = null;
         }
@@ -1964,6 +1975,7 @@ function parseDocxBody(xml, styles, collectNotes, onProgress, numbering) {
       continue;
     }
     if (fallback > 0 || txbx > 0) continue;
+    if (name === "wp:anchor") { if (drawCtx !== null && boxSave === null) drawCtx.anchor = true; continue; }
     if (name === "w:drawing") {
       if (!selfClose) {
         if (drawCtx !== null) drawCtx.depth++;
@@ -2230,6 +2242,29 @@ function emfTextRuns(bin) {
     off += sz;
   }
   return runs;
+}
+
+// Word (Mac) が EMF の中に入れている PDF (GDIC のコメント) を取り出す。なければ null。
+// Mac の InDesign は EMF を配置できないので、PDF があればそちらを配置する (線や文字もきれいなまま)
+function emfEmbeddedPdf(bin) {
+  var n = bin ? bin.length : 0, off = 0, t, sz, guard = 0;
+  if (n < 88 || _u32(bin, 0) !== 1 || bin.substring(40, 44) !== " EMF") return null;
+  while (off + 8 <= n && guard++ < 2000000) {
+    t = _u32(bin, off); sz = _u32(bin, off + 4);
+    if (sz < 8 || off + sz > n) break;
+    if (t === 70 && sz >= 16 && bin.substring(off + 12, off + 16) === "GDIC") {
+      var dl = Math.min(_u32(bin, off + 8), sz - 12), seg = bin.substring(off + 12, off + 12 + dl);
+      var a = seg.indexOf("%PDF-"), e = seg.lastIndexOf("%%EOF");
+      if (a >= 0 && e > a) {
+        e += 5;
+        while (e < seg.length && (seg.charAt(e) === "\r" || seg.charAt(e) === "\n")) e++;
+        return seg.substring(a, e);
+      }
+    }
+    if (t === 14) break;
+    off += sz;
+  }
+  return null;
 }
 
 function _sqEdges(list, tol) {
@@ -2664,6 +2699,8 @@ var RE_NOTE_ITEM = /^[（(][\s　\u2002-\u200A]*[0-9０-９]+[\s　\u2002-\u200A
 var RE_ABS_TITLE = /^(要[\s　]*旨|概[\s　]*要|抄[\s　]*録|Abstract|ABSTRACT|Summary)$/;
 var RE_KEYWORDS = /^(キーワード|キー・ワード|Key[\s　]*words?)[\s　]*[：:]/i;
 var RE_FIG_CAPTION = /^(表|図|写真|Table|Fig\.?|Figure)[\s　]*[0-9０-９]+/;
+// 「表 1 から次に指摘できるのは…」「表1のとおり」のような、表・図を指す本文の文
+var RE_FIG_IN_SENTENCE = /^(表|図|写真)[\s　]*[0-9０-９]+[\s　]*(から|の|に|で|を|は|が|と|や|へ|も|より|まで)/;
 var RE_FIG_SOURCE = /^(出典|出所|資料|注|備考|Source|Note)[\s　]*[：:]/;
 var RE_REF_SUB = /^[（(〔［【<＜][^）)〕］】>＞]{1,20}[）)〕］】>＞]$/;
 var RE_AFFIL = /(大学|大学院|研究科|学部|学科|研究所|研究センター|センター|機構|株式会社|有限会社|教授|准教授|講師|助教|研究員|博士|修士|院生|課程|学会|病院|省|庁|法人|University|College|Institute)/;
@@ -2675,8 +2712,11 @@ var RE_H_SECTION = /^第[0-9０-９一二三四五六七八九十]+節/;
 var RE_H_ROMAN = /^([ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ]+|(?:I|II|III|IV|V|VI|VII|VIII|IX|X|XI|XII)(?=[.．]))[\s　]*[．.、]?[\s　]*\S/;
 var RE_H_HYPHEN = /^[0-9０-９]+[-－‐][0-9０-９]+[\s　]+\S/;
 
+// 「1969 年から…」「3 名が…」のような、数と単位で始まる文 (見出しの番号ではない)
+var RE_NUM_COUNTER = /^[0-9０-９]+[\s　]*(年|月|日|名|人|本|件|歳|回|個|か所|ヶ|カ|%|％)/;
 function headingDepthByText(t) {
   if (t.length > 60) return 0;
+  if (RE_NUM_COUNTER.test(t)) return 0;
   // 「。」で終わるものは文 (見出しではない)
   if (/[。．]$/.test(t) && !/^[0-9０-９]+[．.]$/.test(t)) return 0;
   if (RE_H_SUB2.test(t)) return 3;
@@ -2748,6 +2788,8 @@ function classifySequence(items) {
       else if (st === "abstract") { roles.push("abstract"); continue; }
       else if (st === "afterKeywords") { st = "body"; }
       else if (roles[roles.length - 1] === "title" && RE_SUBTITLE.test(t)) { roles.push("subtitle"); continue; }
+      // 題目の直後の、ひらがなを含む長めの1行 (「1969 年から 2025 年までの論文を対象として」など) は副題 (人名ではない)
+      else if (roles[roles.length - 1] === "title" && t.length >= 10 && t.length <= 60 && /[ぁ-ん].*[ぁ-ん].*[ぁ-ん]/.test(t) && !RE_AFFIL.test(t) && !/[。．]$/.test(t)) { roles.push("subtitle"); continue; }
       else if (t.length > 80) { st = "body"; }
       else { roles.push(RE_AFFIL.test(t) ? "affiliation" : "author"); continue; }
     }
@@ -2768,7 +2810,7 @@ function classifySequence(items) {
     if (mode === "ref") { roles.push(RE_REF_SUB.test(t) ? "refSub" : "ref"); continue; }
     if (mode === "note") { roles.push("note"); continue; }
     if (it.isList) { roles.push("list"); continue; }
-    if (RE_FIG_CAPTION.test(t) && t.length < 100) { roles.push("figCaption"); lastFig = i; continue; }
+    if (RE_FIG_CAPTION.test(t) && t.length < 100 && !RE_FIG_IN_SENTENCE.test(t) && !(/。$/.test(t) && t.length > 40)) { roles.push("figCaption"); lastFig = i; continue; }
     if (RE_FIG_SOURCE.test(t) && (i - lastFig <= 3 || /^(出典|出所)/.test(t))) { roles.push("figSource"); lastFig = i; continue; }
     roles.push("body");
   }
@@ -4686,6 +4728,15 @@ function extractImages(doc, ms, items, docxName) {
     var path = joinZipPath(ms.docDir === undefined ? "word" : ms.docDir, target);
     try {
       f = new File(folder + "/" + base + "_" + target.replace(/^.*\//, ""));
+      // EMF の中に PDF が入っていれば、PDF を書き出して配置する (Mac の InDesign は EMF を配置できない)
+      if (/\.emf$/i.test(target)) {
+        var emf = ms.folder ? readBinaryFile(ms.folder.fsName + "/" + path) : zipEntryBinary(ms.bin, ms.zipIndex, path);
+        var pdf = emf ? emfEmbeddedPdf(emf) : null;
+        if (pdf !== null) {
+          var pf = new File(folder + "/" + base + "_" + target.replace(/^.*\//, "").replace(/\.emf$/i, ".pdf"));
+          if (writeBinary(pf, pdf)) { out[rid] = pf; ms.emfPdf = (ms.emfPdf || 0) + 1; continue; }
+        }
+      }
       if (ms.folder) {
         var img = new File(ms.folder.fsName + "/" + path);
         if (img.exists && img.copy(f)) out[rid] = f;
@@ -4899,8 +4950,8 @@ function addPageForOverflow(doc, story) {
     var extra = conformAutoFrame(auto, story, np);
     if (extra !== null) { _frameConformed++; try { story.recompose(); } catch (eR2) {} }
     try {
-      var autoEmpty = auto.characters.length === 0, x;
-      if (extra) for (x = 0; x < extra.length; x++) if (extra[x].characters.length > 0) autoEmpty = false;
+      var autoEmpty = !frameHasContent(auto), x;
+      if (extra) for (x = 0; x < extra.length; x++) if (frameHasContent(extra[x])) autoEmpty = false;
       if (autoEmpty && lastContainer(story).overflows) { np.remove(); return "stuck"; }
     } catch (eA) {}
     return true;
@@ -4926,7 +4977,7 @@ function addPageForOverflow(doc, story) {
   try { story.recompose(); } catch (e9) {}
   try {
     var empty = true;
-    for (k = 0; k < made.length; k++) if (made[k].characters.length > 0) empty = false;
+    for (k = 0; k < made.length; k++) if (frameHasContent(made[k])) empty = false;
     if (empty && lastContainer(story).overflows) {
       try { last.nextTextFrame = NothingEnum.NOTHING; } catch (e10) {}
       np.remove();
@@ -5186,11 +5237,32 @@ function flowOverflow(doc, story, report) {
 }
 
 // 本文が短くなって空いた最後のほうの枠のページ (枠しかないページ) を探す
+// 枠に何か入っているか。何ページにもまたがる表の続きの枠には「文字」がなく、表の行だけが入るので、
+// 表の行も調べる (文字だけで調べると空の枠と間違えて、ページの追加を止めたり、ページを消したりしてしまう)
+function frameHasContent(f) {
+  try { if (f.characters.length > 0) return true; } catch (e0) {}
+  return frameHasTableRows(f);
+}
+function frameHasTableRows(f) {
+  var tbs, t, r, rows, fr;
+  try { tbs = f.parentStory.tables; } catch (e) { return false; }
+  for (t = 0; t < tbs.length; t++) {
+    try { rows = tbs[t].rows; } catch (e1) { continue; }
+    for (r = rows.length - 1; r >= 0; r--) {
+      try {
+        fr = rows[r].cells[0].insertionPoints[0].parentTextFrames;
+        if (fr.length > 0 && fr[0].id === f.id) return true;
+      } catch (e2) {}
+    }
+  }
+  return false;
+}
+
 function emptyTrailingPages(story) {
   var conts = story.textContainers, out = [], k, f, pg;
   for (k = conts.length - 1; k >= 1; k--) {
     f = conts[k];
-    if (f.characters.length > 0) break;
+    if (frameHasContent(f)) break;
     pg = f.parentPage;
     if (pg && pg.pageItems.length === 1) out.push(pg);
     else break;
@@ -5345,7 +5417,9 @@ function applyToStory(doc, story, tailStart, built, styleNames, styleObjs, ctx, 
         var f = ctx.images[it.image];
         if (f) {
           try {
-            var placed = para.insertionPoints[0].place(f);
+            var isPdf = /\.pdf$/i.test(f.name), oldCrop = isPdf ? setPdfCropToContent() : null, placed;
+            try { placed = para.insertionPoints[0].place(f); }
+            finally { if (isPdf && oldCrop !== null) { try { app.pdfPlacePreferences.pdfCrop = oldCrop; } catch (eCr) {} } }
             var g = placed instanceof Array ? placed[0] : placed;
             fitInlineGraphic(g.parent, para.insertionPoints[0]);
             nFig++;
@@ -5850,6 +5924,7 @@ function main() {
   catch (eMP) { hideProgress(); mathReport.push("[注意] 数式の PDF を作れませんでした (" + eMP.message + ")。文字の式で入れます。"); }
 
   var report = punctReport.concat(mathReport);
+  if (ms.emfPdf > 0) report.push("Word の図 (EMF) " + ms.emfPdf + " 個は、中に入っていた PDF を取り出して配置しました (Links フォルダの「…_image1.pdf」など)。");
   if (orphanReport.length > 0) {
     report.push("[確認] 脚注ではない上付きの注番号 " + orphanReport.length + " 個を、上付きの数字で入れました (どの注を指すか校正で確認してください):");
     for (om = 0; om < orphanReport.length && om < 5; om++) report.push("　・" + orphanReport[om]);
