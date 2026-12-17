@@ -1,0 +1,913 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<!-- 通信を禁止する設定: このページはインターネットにも社内のサーバーにも、何も送れない -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; worker-src blob:; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; connect-src data: blob:; form-action 'none'; base-uri 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>組版チェック</title>
+<style>
+:root {
+  --bg: #f6f5f2; --panel: #ffffff; --ink: #1f2328; --sub: #5d636b; --line: #d9d6cf;
+  --accent: #1f4e79; --accent-weak: #e3ecf5;
+  --miss: #b42318; --miss-bg: #fde8e7; --diff: #b54708; --diff-bg: #fef0db;
+  --extra: #6941c6; --extra-bg: #efe9fb; --order: #8a6d00; --order-bg: #fbf3cf;
+  --ok: #067647; --ok-bg: #e3f4ea; --del: #f9c8c4; --ins: #c6ead2;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.7 "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif; }
+header { background: var(--accent); color: #fff; padding: 14px 24px; display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+header h1 { margin: 0; font-size: 20px; }
+header span { opacity: .85; font-size: 13px; }
+main { max-width: 1100px; margin: 0 auto; padding: 20px 16px 60px; }
+.privacy { background: var(--ok-bg); color: var(--ok); border-radius: 8px; padding: 8px 14px; font-size: 13px; margin-bottom: 16px; }
+.inputs { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+@media (max-width: 720px) { .inputs { grid-template-columns: 1fr; } }
+.drop { display: block; background: var(--panel); border: 2px dashed var(--line); border-radius: 10px; padding: 18px; cursor: pointer; min-height: 110px; }
+.drop.over { border-color: var(--accent); background: var(--accent-weak); }
+.drop.done { border-style: solid; border-color: var(--ok); }
+.drop b { display: block; font-size: 16px; margin-bottom: 4px; }
+.drop small { color: var(--sub); }
+.drop .fname { display: block; margin-top: 8px; color: var(--ok); font-weight: bold; word-break: break-all; }
+.drop input { display: none; }
+details.opts { margin: 14px 0 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; }
+details.opts summary { cursor: pointer; color: var(--sub); }
+details.opts label { display: block; margin: 4px 0; }
+.actions { margin: 16px 0; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+button { font: inherit; border: 1px solid var(--accent); background: var(--accent); color: #fff; padding: 8px 22px; border-radius: 8px; cursor: pointer; }
+button.ghost { background: #fff; color: var(--accent); }
+button:disabled { opacity: .45; cursor: default; }
+#progress { color: var(--sub); }
+.error { background: var(--miss-bg); color: var(--miss); padding: 10px 14px; border-radius: 8px; margin: 10px 0; white-space: pre-wrap; }
+.summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 6px 0 14px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; cursor: pointer; }
+.card .n { font-size: 26px; font-weight: bold; line-height: 1.2; }
+.card .l { font-size: 13px; color: var(--sub); }
+.card.miss .n { color: var(--miss); } .card.diff .n { color: var(--diff); } .card.extra .n { color: var(--extra); }
+.card.order .n { color: var(--order); } .card.table .n { color: var(--accent); } .card.ok .n { color: var(--ok); }
+.card.sel { outline: 2px solid var(--accent); }
+.note { color: var(--sub); font-size: 13px; margin: 4px 0 10px; }
+.issue { background: var(--panel); border: 1px solid var(--line); border-left: 5px solid var(--line); border-radius: 8px; padding: 10px 14px; margin: 10px 0; }
+.issue.miss { border-left-color: var(--miss); } .issue.diff { border-left-color: var(--diff); } .issue.extra { border-left-color: var(--extra); }
+.issue.order { border-left-color: var(--order); } .issue.table { border-left-color: var(--accent); }
+.issue .head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 4px; }
+.badge { font-size: 12px; padding: 1px 8px; border-radius: 10px; font-weight: bold; }
+.badge.miss { background: var(--miss-bg); color: var(--miss); } .badge.diff { background: var(--diff-bg); color: var(--diff); }
+.badge.extra { background: var(--extra-bg); color: var(--extra); } .badge.order { background: var(--order-bg); color: var(--order); }
+.badge.table { background: var(--accent-weak); color: var(--accent); } .badge.ok { background: var(--ok-bg); color: var(--ok); }
+.kind { font-size: 12px; color: var(--sub); }
+.pg { margin-left: auto; }
+.pg button { padding: 1px 10px; font-size: 13px; }
+.row { display: grid; grid-template-columns: 64px 1fr; gap: 8px; font-size: 14px; }
+.row .k { color: var(--sub); font-size: 12px; padding-top: 2px; }
+.txt { word-break: break-all; }
+.txt del { background: var(--del); text-decoration: line-through; text-decoration-color: var(--miss); }
+.txt ins { background: var(--ins); text-decoration: none; }
+.txt .gap { color: var(--sub); }
+.check { margin-left: 8px; font-size: 13px; color: var(--sub); }
+.issue.checked { opacity: .5; }
+dialog { border: none; border-radius: 10px; padding: 0; max-width: 96vw; max-height: 94vh; }
+dialog .bar { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: #fff; }
+dialog .bar span { flex: 1; }
+dialog .canvasWrap { overflow: auto; max-height: calc(94vh - 50px); background: #888; padding: 10px; }
+dialog canvas { display: block; margin: 0 auto; background: #fff; }
+.help { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 16px; font-size: 14px; }
+.help li { margin: 2px 0; }
+@media print { header, .privacy, .inputs, details.opts, .actions, .pg, .check, .help { display: none !important; } .issue { break-inside: avoid; } }
+</style>
+</head>
+<body>
+<header><h1>組版チェック</h1><span>Word 原稿と、組版した PDF を照合して、抜け・違い・原稿にない文字を探します</span></header>
+<main>
+  <div class="privacy">このファイルはパソコンの中だけで動きます。原稿や PDF をインターネットや社内のサーバーに送ることはありません（このページは通信そのものができない設定にしてあります）。</div>
+
+  <div class="inputs">
+    <label class="drop" id="dropDocx"><b>1. Word 原稿 (.docx)</b><small>クリックして選ぶか、ここにファイルを置いてください</small><span class="fname"></span><input type="file" accept=".docx"></label>
+    <label class="drop" id="dropPdf"><b>2. 組版した PDF</b><small>InDesign の「書き出し」で作った PDF。クリックして選ぶか、ここに置いてください</small><span class="fname"></span><input type="file" accept=".pdf"></label>
+  </div>
+
+  <details class="opts">
+    <summary>照合のしかた（ふつうは変えなくて大丈夫です）</summary>
+    <label><input type="checkbox" id="optNotes" checked> 注番号（(1)・1) など）の違いは数えない</label>
+    <label><input type="checkbox" id="optPunct" checked> 句読点の「、」と「，」、「。」と「．」の違いは数えない</label>
+    <label><input type="checkbox" id="optLabels" checked> 段落の頭の箇条書きの記号・番号の違いは数えない</label>
+    <label><input type="checkbox" id="optHeads" checked> 柱・ノンブル（どのページにも出てくる上下の文字）は数えない</label>
+    <div class="note">全角・半角の違い、空白・改行の違いは、いつも数えません。</div>
+  </details>
+
+  <div class="actions">
+    <button id="run" disabled>照合する</button>
+    <span id="progress"></span>
+  </div>
+  <div id="err"></div>
+
+  <section id="results" hidden>
+    <div class="summary" id="summary"></div>
+    <div class="note" id="sumNote"></div>
+    <div id="list"></div>
+    <div class="actions">
+      <button class="ghost" id="saveBtn">結果をファイルに保存</button>
+      <button class="ghost" id="printBtn">印刷</button>
+    </div>
+  </section>
+
+  <div class="help" id="help">
+    <b>使い方</b>
+    <ol>
+      <li>InDesign で「ファイル ＞ 書き出し」から PDF を書き出します（初校の PDF でかまいません）。</li>
+      <li>上の 1 に Word 原稿、2 に その PDF を入れて「照合する」を押します。</li>
+      <li>見つかった所が一覧になります。「ページを見る」で PDF のその場所に印を付けて表示します。確かめたものは「確認済み」にチェックできます。</li>
+    </ol>
+    <b>見つけられるもの</b>
+    <ul>
+      <li><b>抜け</b>：原稿の段落・表の行・注が、PDF に見当たらない</li>
+      <li><b>違い</b>：段落はあるが、文字が足りない・多い・違う（赤が原稿だけにある文字、緑が PDF だけにある文字）</li>
+      <li><b>原稿にない文字</b>：PDF にあって原稿にない文章（前回号の文字が残っている、など）</li>
+      <li><b>順番</b>：段落の順番が原稿と違う（ページのつながりの順番の間違いなど）</li>
+      <li><b>表・図</b>：表ごとに、行がいくつ PDF に入っているか。図の数</li>
+    </ul>
+    <div class="note">数式・ルビ・図の中の文字は、PDF での並び方が原稿と違うため「違い」として出ることがあります。図として貼った表の中身は照合できません（目で確認してください）。</div>
+  </div>
+</main>
+
+<dialog id="pageView">
+  <div class="bar"><span id="pvTitle"></span><button class="ghost" id="pvPrev">前のページ</button><button class="ghost" id="pvNext">次のページ</button><button id="pvClose">閉じる</button></div>
+  <div class="canvasWrap"><canvas id="pvCanvas"></canvas></div>
+</dialog>
+
+<script>/*@@PDFJS@@*/</script>
+<script type="text/plain" id="pdfWorkerSrc">/*@@WORKER@@*/</script>
+<script>var EMBEDDED_CMAPS = /*@@CMAPS@@*/;</script>
+<script>
+"use strict";
+/* ============================================================
+   組版チェック: Word 原稿 (.docx) と組版した PDF の文字を照合する
+   すべてこのページの中で処理する (外へは何も送らない)
+   ============================================================ */
+var $ = function (s) { return document.querySelector(s); };
+var state = { docx: null, pdf: null, result: null, pdfDoc: null };
+
+// ---------------- pdf.js の準備 (作業用のプログラムもこのファイルの中から読む) ----------------
+(function () {
+  var src = document.getElementById("pdfWorkerSrc").textContent;
+  var url = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
+  pdfjsLib.GlobalWorkerOptions.workerSrc = url;
+})();
+function b64ToBytes(b64) {
+  var bin = atob(b64), out = new Uint8Array(bin.length), i;
+  for (i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+// 日本語の文字コード表 (CMap) は、このファイルに入れてあるものを使う
+function EmbeddedCMapReader() {}
+EmbeddedCMapReader.prototype.fetch = function (o) {
+  var d = EMBEDDED_CMAPS[o.name];
+  var BIN = (pdfjsLib.CMapCompressionType && pdfjsLib.CMapCompressionType.BINARY) || 1;
+  if (!d) return Promise.reject(new Error("文字コード表 " + o.name + " がありません"));
+  return Promise.resolve({ cMapData: b64ToBytes(d), compressionType: BIN });
+};
+
+// ---------------- docx (zip) を開く ----------------
+async function readZip(buf) {
+  var u8 = new Uint8Array(buf), dv = new DataView(buf), e = -1, i;
+  for (i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) if (dv.getUint32(i, true) === 0x06054b50) { e = i; break; }
+  if (e < 0) throw new Error("Word の .docx ファイルとして読めませんでした。");
+  var n = dv.getUint16(e + 10, true), p = dv.getUint32(e + 16, true), entries = {}, k;
+  var dec = new TextDecoder("utf-8");
+  for (k = 0; k < n; k++) {
+    if (dv.getUint32(p, true) !== 0x02014b50) break;
+    var method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true);
+    var nlen = dv.getUint16(p + 28, true), xlen = dv.getUint16(p + 30, true), clen = dv.getUint16(p + 32, true), lofs = dv.getUint32(p + 42, true);
+    entries[dec.decode(u8.subarray(p + 46, p + 46 + nlen))] = { method: method, csize: csize, lofs: lofs };
+    p += 46 + nlen + xlen + clen;
+  }
+  async function bytes(name) {
+    var en = entries[name];
+    if (!en) return null;
+    var l = en.lofs, nl = dv.getUint16(l + 26, true), xl = dv.getUint16(l + 28, true);
+    var data = u8.subarray(l + 30 + nl + xl, l + 30 + nl + xl + en.csize);
+    if (en.method === 0) return data.slice();
+    if (en.method !== 8) throw new Error("この docx の圧縮方式には対応していません。");
+    var stream = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  }
+  return {
+    has: function (name) { return !!entries[name]; },
+    bytes: bytes,
+    text: async function (name) { var b = await bytes(name); return b ? dec.decode(b) : null; }
+  };
+}
+
+// ---------------- Word 原稿から段落・表・注を取り出す ----------------
+function parseXml(s) {
+  var d = new DOMParser().parseFromString(s, "application/xml");
+  if (d.getElementsByTagName("parsererror").length > 0) throw new Error("Word 原稿の中身を読めませんでした。");
+  return d;
+}
+function attr(el, name) { return el.getAttribute(name); }
+function kids(el, name) { var out = [], c; for (c = el.firstElementChild; c; c = c.nextElementSibling) if (!name || c.nodeName === name) out.push(c); return out; }
+
+// 段落の文字 (文字ボックスの中身・画像の数・数式かどうかも)
+function readPara(p, ctx) {
+  var r = { text: "", boxes: [], images: 0, math: false, style: "" };
+  function walk(el) {
+    var c;
+    for (c = el.firstElementChild; c; c = c.nextElementSibling) {
+      var nm = c.nodeName;
+      if (nm === "mc:Fallback" || nm === "w:delText" || nm === "w:instrText" || nm === "w:del" || nm === "w:rt" || nm === "w:pPrChange" || nm === "w:rPrChange") continue;
+      if (nm === "w:pPr") { var ps = c.getElementsByTagName("w:pStyle")[0]; if (ps) r.style = attr(ps, "w:val") || ""; continue; }
+      if (nm === "w:rPr") continue;
+      if (nm === "w:t") { r.text += c.textContent; continue; }
+      if (nm === "m:t") { r.text += c.textContent; r.math = true; continue; }
+      if (nm === "w:tab") { r.text += " "; continue; }
+      if (nm === "w:br" || nm === "w:cr") { r.text += "\n"; continue; }
+      if (nm === "w:noBreakHyphen") { r.text += "-"; continue; }
+      if (nm === "w:sym") { continue; }
+      if (nm === "a:blip" || nm === "v:imagedata") {
+        r.images++;
+        var rid = attr(c, "r:embed") || attr(c, "r:id");
+        if (rid && ctx.blips) ctx.blips.push(rid);
+        continue;
+      }
+      if (nm === "w:txbxContent") { var bx = []; extractBlocks(c, bx, ctx, true); r.boxes.push(bx); continue; }
+      walk(c);
+    }
+  }
+  walk(p);
+  return r;
+}
+function cellText(tc, ctx) {
+  var parts = [], tmp = [];
+  extractBlocks(tc, tmp, ctx, true);
+  tmp.forEach(function (b) {
+    if (b.kind === "table") b.rows.forEach(function (row) { parts.push(row.join(" ")); });
+    else if (b.text) parts.push(b.text);
+  });
+  return parts.join("\n");
+}
+// container の子 (段落・表) を順に out に入れる
+function extractBlocks(container, out, ctx, inner) {
+  var c;
+  for (c = container.firstElementChild; c; c = c.nextElementSibling) {
+    var nm = c.nodeName;
+    if (nm === "w:p") {
+      var r = readPara(c, ctx);
+      out.push({ kind: r.math && r.text.replace(/\s/g, "").length > 0 && !/[ぁ-んァ-ン一-龥]{4}/.test(r.text) ? "math" : "p", text: r.text, style: r.style, images: r.images, inner: !!inner });
+      if (r.images > 0 && !inner) ctx.images += r.images;
+      r.boxes.forEach(function (bx) { bx.forEach(function (b) { if (b.kind === "p" || b.kind === "math") b.kind = "box"; out.push(b); }); });
+    } else if (nm === "w:tbl") {
+      var rows = [];
+      kids(c, "w:tr").forEach(function (tr) {
+        var cells = [];
+        kids(tr, "w:tc").forEach(function (tc) { cells.push(cellText(tc, ctx)); });
+        rows.push(cells);
+      });
+      out.push({ kind: "table", rows: rows });
+    } else if (nm === "w:sdt") {
+      var sc = c.getElementsByTagName("w:sdtContent")[0];
+      if (sc) extractBlocks(sc, out, ctx, inner);
+    } else if (nm === "w:customXml" || nm === "w:smartTag" || nm === "w:ins") {
+      extractBlocks(c, out, ctx, inner);
+    }
+  }
+}
+function headingStyles(stylesXml) {
+  var map = {};
+  if (!stylesXml) return map;
+  var d = parseXml(stylesXml), st = d.getElementsByTagName("w:style"), i;
+  for (i = 0; i < st.length; i++) {
+    var id = attr(st[i], "w:styleId"), nmEl = st[i].getElementsByTagName("w:name")[0], nm = nmEl ? attr(nmEl, "w:val") || "" : "";
+    var ol = st[i].getElementsByTagName("w:outlineLvl")[0];
+    if (/^heading \d|見出し|^title$|^表題/i.test(nm) || ol) map[id] = true;
+  }
+  return map;
+}
+var RE_CAPTION = /^(表|図|写真|Table|Fig\.?|Figure)[\s　]*[0-9０-９]+/;
+// Word の図 (EMF) の中の文字 (Excel の表を図として貼ったものなど)。組版で表に組み直すことがあるので、照合に使う
+function emfText(u8) {
+  if (!u8 || u8.length < 88) return "";
+  var dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), off = 0, out = [], guard = 0;
+  if (dv.getUint32(0, true) !== 1 || String.fromCharCode(u8[40], u8[41], u8[42], u8[43]) !== " EMF") return "";
+  var dec = new TextDecoder("utf-16le");
+  while (off + 8 <= u8.length && guard++ < 1000000) {
+    var t = dv.getUint32(off, true), sz = dv.getUint32(off + 4, true);
+    if (sz < 8 || off + sz > u8.length || t === 14) break;
+    if (t === 84 && sz >= 76) {
+      var n = dv.getUint32(off + 44, true), so = dv.getUint32(off + 48, true);
+      if (so + n * 2 <= sz) out.push(dec.decode(u8.subarray(off + so, off + so + n * 2)));
+    }
+    off += sz;
+  }
+  return out.join(" ");
+}
+function parseRels(xml) {
+  var map = {};
+  if (!xml) return map;
+  var d = parseXml(xml), rs = d.getElementsByTagName("Relationship"), i;
+  for (i = 0; i < rs.length; i++) map[attr(rs[i], "Id")] = attr(rs[i], "Target");
+  return map;
+}
+async function readDocx(buf) {
+  var zip = await readZip(buf);
+  var main = await zip.text("word/document.xml");
+  if (!main) throw new Error("Word 原稿の本文が見つかりませんでした。");
+  var heads = headingStyles(await zip.text("word/styles.xml"));
+  var ctx = { images: 0, blips: [] }, blocks = [];
+  var body = parseXml(main).getElementsByTagName("w:body")[0];
+  extractBlocks(body, blocks, ctx, false);
+  var items = [], tables = [], tno = 0;
+  blocks.forEach(function (b) {
+    if (b.kind === "table") {
+      tno++;
+      var t = { no: tno, rows: b.rows.length, found: 0, items: [] };
+      b.rows.forEach(function (row, ri) {
+        var it = { kind: "tableRow", label: "表" + tno + " の " + (ri + 1) + " 行目", text: row.join(" "), table: t };
+        t.items.push(it); items.push(it);
+      });
+      tables.push(t);
+      return;
+    }
+    var tx = b.text.replace(/\n/g, " ");
+    if (tx.replace(/[\s　]/g, "") === "") return;
+    var kind = b.kind, label = "本文";
+    if (kind === "box") label = "文字ボックス";
+    else if (kind === "math") label = "数式";
+    else if (heads[b.style]) { kind = "heading"; label = "見出し"; }
+    else if (RE_CAPTION.test(tx.replace(/^[\s　]+/, "")) && tx.length < 100) { kind = "caption"; label = "図表のタイトル"; }
+    items.push({ kind: kind, label: label, text: tx });
+  });
+  // 図 (EMF) の中の文字
+  var rels = parseRels(await zip.text("word/_rels/document.xml.rels")), seenImg = {};
+  for (var bi = 0; bi < ctx.blips.length; bi++) {
+    var tg = rels[ctx.blips[bi]];
+    if (!tg || seenImg[tg] || !/\.emf$/i.test(tg)) continue;
+    seenImg[tg] = 1;
+    var path = tg.charAt(0) === "/" ? tg.substring(1) : "word/" + tg.replace(/^\.\//, "");
+    var et = emfText(await zip.bytes(path));
+    if (et.replace(/\s/g, "").length >= 10) items.push({ kind: "figtext", label: "図の中の文字", text: et });
+  }
+  // 脚注・文末脚注
+  var nn = 0;
+  for (var q = 0; q < 2; q++) {
+    var xml = await zip.text(q === 0 ? "word/footnotes.xml" : "word/endnotes.xml");
+    if (!xml) continue;
+    var d = parseXml(xml), list = d.getElementsByTagName(q === 0 ? "w:footnote" : "w:endnote"), i;
+    for (i = 0; i < list.length; i++) {
+      var tp = attr(list[i], "w:type");
+      if (tp === "separator" || tp === "continuationSeparator" || tp === "continuationNotice") continue;
+      var bl = [];
+      extractBlocks(list[i], bl, { images: 0 }, true);
+      var t2 = bl.map(function (b) { return b.text || ""; }).join(" ");
+      if (t2.replace(/[\s　]/g, "") === "") continue;
+      nn++;
+      items.push({ kind: "note", label: (q === 0 ? "脚注 " : "注 ") + nn, text: t2 });
+    }
+  }
+  return { items: items, tables: tables, images: ctx.images };
+}
+
+// ---------------- 文字をそろえる (全角半角・空白・句読点・注番号) ----------------
+// 戻り値: { s: そろえた文字, map: そろえた文字の位置 → 元の文字の位置 }
+function normChar(c, o) {
+  if (/[\s\u3000\u200B-\u200D\uFEFF\u00AD]/.test(c)) return "";
+  if (o.punct) { if (c === "," || c === "、" || c === "､") return "、"; if (c === "." || c === "。" || c === "｡") return "。"; }
+  if (/[\u2010-\u2015\u2212\u30FC]/.test(c) && c !== "\u30FC") return "-";
+  if (/[\u201C\u201D\u201E\u201F\u301D\u301E\u301F]/.test(c)) return "\"";
+  if (/[\u2018\u2019\u201A\u201B]/.test(c)) return "'";
+  if (c === "〜" || c === "∼") return "~";
+  if (c === "･" || c === "·" || c === "‧") return "・";
+  return c;
+}
+var RE_NOTE_REF = /\(\d{1,3}\)|\d{1,3}\)|\[\d{1,3}\]|\*\d{1,2}/g;
+function normalize(raw, o) {
+  var a = [], m = [], i, n = raw.length;
+  for (i = 0; i < n; i++) {
+    var ch = raw.charAt(i), w = 1;
+    var cc = raw.charCodeAt(i);
+    if (cc >= 0xD800 && cc <= 0xDBFF && i + 1 < n) { ch = raw.substr(i, 2); w = 2; }
+    var nf = ch.normalize("NFKC"), j;
+    for (j = 0; j < nf.length; j++) {
+      var d = normChar(nf.charAt(j), o);
+      if (d === "") continue;
+      a.push(d); m.push(i);
+    }
+    i += w - 1;
+  }
+  var r = { s: a.join(""), map: m };
+  return o.notes ? dropNoteRefs(r) : r;
+}
+// 注番号 ((1)・1) など) を除く。PDF では番号と括弧が別のまとまりに分かれていることがあるので、つないでから除く
+function dropNoteRefs(r) {
+  var s = r.s, keep = new Uint8Array(s.length), mm, k;
+  keep.fill(1);
+  RE_NOTE_REF.lastIndex = 0;
+  while ((mm = RE_NOTE_REF.exec(s)) !== null) for (k = mm.index; k < mm.index + mm[0].length; k++) keep[k] = 0;
+  var a2 = [], m2 = [];
+  for (k = 0; k < s.length; k++) if (keep[k]) { a2.push(s.charAt(k)); m2.push(r.map[k]); }
+  return { s: a2.join(""), map: m2 };
+}
+
+// ---------------- PDF の文字を読む ----------------
+async function readPdf(buf, o, progress) {
+  var doc = await pdfjsLib.getDocument({
+    data: new Uint8Array(buf), CMapReaderFactory: EmbeddedCMapReader, cMapUrl: "embedded/", cMapPacked: true,
+    useWorkerFetch: false, isEvalSupported: false, useSystemFonts: true, enableXfa: false
+  }).promise;
+  var pages = [], np = doc.numPages, p, OPS = pdfjsLib.OPS, images = 0;
+  for (p = 1; p <= np; p++) {
+    progress("PDF を読んでいます… " + p + " / " + np + " ページ");
+    var page = await doc.getPage(p);
+    var tc = await page.getTextContent();
+    var view = page.view, items = [];
+    tc.items.forEach(function (it) { if (typeof it.str === "string") items.push({ str: it.str, tr: it.transform, w: it.width, h: it.height, dir: it.dir, eol: it.hasEOL }); });
+    try {
+      var ops = await page.getOperatorList();
+      ops.fnArray.forEach(function (f) { if (f === OPS.paintImageXObject || f === OPS.paintInlineImageXObject || f === OPS.paintImageXObjectRepeat) images++; });
+    } catch (e) {}
+    pages.push({ no: p, view: view, items: items });
+  }
+  // 柱・ノンブル: ページの端 (上下 6%・左右 5%) にあって、3ページ以上に同じ文字 (4文字以上) が出てくるもの、
+  // 端にあって、同じ行にほかの文字がない数字だけのもの (本文の端の行の数字を間違えて除かないように)
+  var freq = {};
+  function edgeOf(pg, it) {
+    var v = pg.view, H = v[3] - v[1], W = v[2] - v[0], x = it.tr[4], y = it.tr[5];
+    return y > v[3] - H * 0.06 || y < v[1] + H * 0.06 || x < v[0] + W * 0.05 || x > v[2] - W * 0.05;
+  }
+  function aloneOnLine(pg, it) {
+    var i, o2;
+    for (i = 0; i < pg.items.length; i++) {
+      o2 = pg.items[i];
+      if (o2 === it || !/\S/.test(o2.str)) continue;
+      if (Math.abs(o2.tr[5] - it.tr[5]) < 3 && Math.abs(o2.tr[4] - it.tr[4]) < (pg.view[2] - pg.view[0]) * 0.3) return false;
+    }
+    return true;
+  }
+  pages.forEach(function (pg) {
+    var seen = {};
+    pg.items.forEach(function (it) {
+      var k = normalize(it.str, o).s;
+      if (k.length >= 4 && edgeOf(pg, it) && !seen[k]) { seen[k] = 1; freq[k] = (freq[k] || 0) + 1; }
+    });
+  });
+  var minRep = Math.max(3, Math.floor(np * 0.3));
+  // 照合する文字の列。1文字ずつ、ページと PDF の文字のまとまりを覚えておく
+  var chars = [], pos = [], removed = 0, oNoNotes = Object.assign({}, o, { notes: false });
+  pages.forEach(function (pg, pi) {
+    pg.items.forEach(function (it, ii) {
+      var str = it.str;
+      if (o.heads && edgeOf(pg, it)) {
+        var k = normalize(str, o).s;
+        if ((k.length >= 4 && freq[k] >= minRep) || (/^[0-9\-–—\s]{1,5}$/.test(k) && aloneOnLine(pg, it))) { removed++; return; }
+      }
+      // 英語の行末のハイフン (単語の途中で改行) は除く
+      if (it.eol && /[a-z]-$/.test(str)) str = str.substring(0, str.length - 1);
+      var nz = normalize(str, oNoNotes), k2;
+      for (k2 = 0; k2 < nz.s.length; k2++) { chars.push(nz.s.charAt(k2)); pos.push({ p: pi, i: ii, c: nz.map[k2], n: str.length }); }
+    });
+  });
+  var all = { s: chars.join(""), map: pos };
+  if (o.notes) all = dropNoteRefs(all);
+  return { doc: doc, pages: pages, s: all.s, pos: all.map, images: images, headsRemoved: removed };
+}
+
+// ---------------- 文字の違い (Myers の方法) ----------------
+// a: 原稿, b: PDF。戻り値: [{t:"=", s}, {t:"-", s (原稿だけ)}, {t:"+", s (PDF だけ)}] / 違いが多すぎれば null
+function diff(a, b, maxD) {
+  var N = a.length, M = b.length, MAX = Math.min(N + M, maxD || 3000), off = MAX + 1;
+  var v = new Int32Array(2 * MAX + 3), trace = [], d, k, x, y;
+  v[off + 1] = 0;
+  for (d = 0; d <= MAX; d++) {
+    trace.push(v.slice(off - d - 1, off + d + 2));
+    for (k = -d; k <= d; k += 2) {
+      if (k === -d || (k !== d && v[off + k - 1] < v[off + k + 1])) x = v[off + k + 1];
+      else x = v[off + k - 1] + 1;
+      y = x - k;
+      while (x < N && y < M && a.charCodeAt(x) === b.charCodeAt(y)) { x++; y++; }
+      v[off + k] = x;
+      if (x >= N && y >= M) return backtrack(trace, a, b, d);
+    }
+  }
+  return null;
+}
+function backtrack(trace, a, b, D) {
+  var x = a.length, y = b.length, d, k, ops = [];
+  for (d = D; d > 0; d--) {
+    var vv = trace[d], base = d + 1;   // trace[d] は k = -d-1 .. d+1
+    k = x - y;
+    var prevK;
+    if (k === -d || (k !== d && vv[base + k - 1] < vv[base + k + 1])) prevK = k + 1; else prevK = k - 1;
+    var prevX = vv[base + prevK], prevY = prevX - prevK;
+    while (x > prevX && y > prevY) { ops.push(["=", a.charAt(x - 1)]); x--; y--; }
+    if (x === prevX) { ops.push(["+", b.charAt(y - 1)]); y--; }
+    else { ops.push(["-", a.charAt(x - 1)]); x--; }
+  }
+  while (x > 0 && y > 0) { ops.push(["=", a.charAt(x - 1)]); x--; y--; }
+  ops.reverse();
+  var out = [];
+  ops.forEach(function (op) {
+    var last = out[out.length - 1];
+    if (last && last.t === op[0]) last.s += op[1]; else out.push({ t: op[0], s: op[1] });
+  });
+  return out;
+}
+
+// ---------------- 照合 ----------------
+var K = 7;
+function buildIndex(s) {
+  var idx = new Map(), i;
+  for (i = 0; i + K <= s.length; i++) {
+    var g = s.substr(i, K), l = idx.get(g);
+    if (!l) idx.set(g, [i]); else if (l.length < 40) l.push(i);
+  }
+  return idx;
+}
+// 原稿の段落 q が PDF のどのあたりにあるか (およその始まり) / 見つからなければ -1
+function locate(q, P, idx) {
+  var L = q.length, step = Math.max(1, Math.floor((L - K) / 40)), votes = new Map(), o, best = -1, bestV = 0, samples = 0;
+  for (o = 0; o + K <= L; o += step) {
+    samples++;
+    var l = idx.get(q.substr(o, K));
+    if (!l || l.length > 20) continue;
+    l.forEach(function (p) { var b = Math.round((p - o) / 8); votes.set(b, (votes.get(b) || 0) + 1); });
+  }
+  votes.forEach(function (n, b) {
+    var tot = n + (votes.get(b - 1) || 0) + (votes.get(b + 1) || 0);
+    if (tot > bestV) { bestV = tot; best = b * 8; }
+  });
+  if (bestV >= 2 && bestV >= Math.min(4, samples * 0.15)) return best;
+  return -1;
+}
+// 無視してよい違い (段落の頭の箇条書きの記号、注番号の残り)
+var RE_LABEL = /^[0-9a-zA-Z\u2460-\u2473・•●○■□◆◇()（）、。\-]{1,4}$/;
+function significant(ops, o) {
+  var n = 0;
+  ops.forEach(function (op, i) {
+    if (op.t === "=") return;
+    if (o.labels && i <= 1 && RE_LABEL.test(op.s)) { op.ignored = true; return; }
+    if (o.notes && op.t === "+" && /^[\d()（）*]{1,4}$/.test(op.s)) { op.ignored = true; return; }
+    n += op.s.length;
+  });
+  return n;
+}
+
+async function compare(D, Pd, o, progress) {
+  var P = Pd.s, idx = buildIndex(P), covered = new Uint8Array(P.length), issues = [], matched = [];
+  var total = 0, okN = 0, k;
+  for (k = 0; k < D.items.length; k++) {
+    var it = D.items[k];
+    if (k % 25 === 0) { progress("照合しています… " + k + " / " + D.items.length); await new Promise(function (r) { setTimeout(r, 0); }); }
+    var q = normalize(it.text, o).s;
+    it.norm = q;
+    if (q.length < 2) continue;
+    if (it.kind === "figtext") { coverFigText(q, P, idx, covered); continue; }
+    total++;
+    var at = P.indexOf(q);
+    if (at >= 0 && q.length >= 4) {
+      // 同じ文が何度も出てくるときは、まだ使っていない所を選ぶ
+      var tries = 0;
+      while (covered[at] && tries++ < 20) { var nx = P.indexOf(q, at + 1); if (nx < 0) break; at = nx; }
+      markCovered(covered, at, at + q.length);
+      it.status = "ok"; it.at = at; okN++; matched.push(it);
+      if (it.table) it.table.found++;
+      continue;
+    }
+    if (q.length < 6) {
+      // 短い段落 (見出しの「謝辞」など)
+      if (at >= 0) { it.status = "ok"; it.at = at; okN++; if (it.table) it.table.found++; continue; }
+      it.status = "miss"; issues.push({ type: "miss", item: it, minor: true });
+      continue;
+    }
+    var start = locate(q, P, idx);
+    if (start < 0) { it.status = "miss"; issues.push({ type: "miss", item: it }); continue; }
+    var pad = Math.floor(q.length * 0.25) + 24;
+    var ws = Math.max(0, start - pad), we = Math.min(P.length, start + q.length + pad);
+    // 段落の始まりと終わりの文字の並びが PDF のどこにあるかで、比べる範囲を絞る
+    // (前後の段落の文字と、たまたま同じ文字を合わせてしまわないように)
+    var rf = refineWindow(q, P, ws, we);
+    ws = rf[0]; we = rf[1];
+    var ops = diff(q, P.substring(ws, we), 4000);
+    if (ops === null) { it.status = "miss"; issues.push({ type: "miss", item: it }); continue; }
+    // 両端の PDF だけの文字 (前後の段落) を除く
+    var lead = 0, trail = 0;
+    if (ops.length && ops[0].t === "+") { lead = ops[0].s.length; ops.shift(); }
+    if (ops.length && ops[ops.length - 1].t === "+") { trail = ops[ops.length - 1].s.length; ops.pop(); }
+    var ms = ws + lead, me = we - trail;
+    var eq = 0; ops.forEach(function (op) { if (op.t === "=") eq += op.s.length; });
+    if (eq < q.length * 0.4) { it.status = "miss"; issues.push({ type: "miss", item: it }); continue; }
+    markCovered(covered, ms, me);
+    it.at = ms; matched.push(it);
+    if (it.table) it.table.found++;
+    var sig = significant(ops, o);
+    if (sig === 0) { it.status = "ok"; okN++; continue; }
+    it.status = "diff";
+    issues.push({ type: "diff", item: it, ops: ops, at: ms, end: me, count: sig });
+  }
+  // 原稿にない文字: どの段落にも当たらなかった PDF の文字のまとまり
+  var run = -1, normSet = new Set();
+  D.items.forEach(function (it) { if (it.norm) normSet.add(it.norm); });
+  for (k = 0; k <= P.length; k++) {
+    var free = k < P.length && !covered[k];
+    if (free && run < 0) run = k;
+    if (!free && run >= 0) {
+      var seg = P.substring(run, k);
+      // 原稿の段落・表の行と同じ文字 (表の見出し行がページごとにくり返されるなど) は除く
+      if (seg.length >= 12 && seg.replace(/[0-9\-、。()・~"'\[\]]/g, "").length >= 8 && !normSet.has(seg)) issues.push({ type: "extra", text: seg, at: run, end: k });
+      run = -1;
+    }
+  }
+  // 表の半分以上の行が見当たらない表は、表ごと抜けているとみなし、行ごとの「抜け」は表の所にまとめる
+  D.tables.forEach(function (t) { t.lost = t.rows > 0 && t.found < t.rows * 0.5; });
+  issues = issues.filter(function (x) { return !(x.item && x.item.table && x.item.table.lost); });
+  // 順番: 本文の段落が PDF で原稿の順に並んでいるか (いちばん長く順に並んだ列から外れたもの)
+  var body = matched.filter(function (it) { return it.kind === "p" || it.kind === "heading"; });
+  var lis = longestIncreasing(body.map(function (it) { return it.at; }));
+  var out = body.filter(function (it, i) { return !lis[i]; });
+  var orderNote = "";
+  if (body.length > 0 && out.length > body.length * 0.3) { orderNote = "PDF の文字の並び方を読み取れなかったため、段落の順番は確かめていません。"; }
+  else {
+    // 続いて外れている段落は1つにまとめる
+    var grp = null;
+    body.forEach(function (it, i) {
+      if (!lis[i]) { if (grp) grp.items.push(it); else { grp = { type: "order", items: [it], at: it.at }; issues.push(grp); } }
+      else grp = null;
+    });
+  }
+  return { issues: issues, total: total, ok: okN, orderNote: orderNote, P: P };
+}
+// 図の中の文字: PDF で表に組み直してあれば、その文字を「原稿にない文字」にしない (なくても知らせない)
+function coverFigText(q, P, idx, covered) {
+  var at = P.indexOf(q);
+  if (at >= 0) { markCovered(covered, at, at + q.length); return; }
+  // 図の中の文字は並び方が違うことがあるので、20 文字ずつ探して見つかった所を使ったことにする
+  var i;
+  for (i = 0; i + 20 <= q.length; i += 20) {
+    var p = P.indexOf(q.substr(i, 20));
+    if (p >= 0) markCovered(covered, p, p + 20);
+  }
+  var st = locate(q, P, idx);
+  if (st >= 0) {
+    var ops = diff(q, P.substring(Math.max(0, st - 20), Math.min(P.length, st + q.length + 20)), 3000);
+    if (ops) {
+      var eq = 0; ops.forEach(function (op) { if (op.t === "=") eq += op.s.length; });
+      if (eq > q.length * 0.6) markCovered(covered, Math.max(0, st - 5), Math.min(P.length, st + q.length + 5));
+    }
+  }
+}
+function refineWindow(q, P, ws, we) {
+  var L = q.length, o, p, a = -1, b = -1;
+  for (o = 0; o + K <= L && o <= 60; o++) {
+    p = P.indexOf(q.substr(o, K), ws);
+    if (p >= 0 && p < we) { a = p - o; break; }
+  }
+  for (o = L - K; o >= 0 && o >= L - K - 60; o--) {
+    p = P.lastIndexOf(q.substr(o, K), we - K);
+    if (p >= ws) { b = p + (L - o); break; }
+  }
+  var s2 = a >= 0 ? Math.max(ws, a - 2) : ws, e2 = b >= 0 ? Math.min(we, b + 2) : we;
+  if (e2 - s2 < L * 0.5) return [ws, we];
+  return [s2, e2];
+}
+function markCovered(cov, a, b) { for (var i = Math.max(0, a); i < Math.min(cov.length, b); i++) cov[i] = 1; }
+// 増えていく並びのうち、いちばん長いものに入っているか (true/false の配列)
+function longestIncreasing(a) {
+  var n = a.length, tails = [], prev = new Array(n), tailIdx = [], i;
+  for (i = 0; i < n; i++) {
+    var lo = 0, hi = tails.length;
+    while (lo < hi) { var mid = (lo + hi) >> 1; if (tails[mid] < a[i]) lo = mid + 1; else hi = mid; }
+    tails[lo] = a[i]; tailIdx[lo] = i; prev[i] = lo > 0 ? tailIdx[lo - 1] : -1;
+  }
+  var inL = new Array(n).fill(false), j = tails.length ? tailIdx[tails.length - 1] : -1;
+  while (j >= 0) { inL[j] = true; j = prev[j]; }
+  return inL;
+}
+
+// ---------------- 結果の表示 ----------------
+function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;" }[c]; }); }
+function pageOf(at) { var p = state.pdf.pos[Math.min(Math.max(0, at), state.pdf.pos.length - 1)]; return p ? p.p + 1 : 0; }
+function short(s, n) { return s.length > n ? s.substring(0, n) + "…" : s; }
+// 違いの所だけを前後の文字と一緒に見せる
+function renderOps(ops, side) {
+  var html = "", ctxN = 14;
+  ops.forEach(function (op, i) {
+    if (op.t === "=") {
+      var s = op.s;
+      if (s.length > ctxN * 2 + 6) {
+        var head = i === 0 ? "" : s.substring(0, ctxN), tail = i === ops.length - 1 ? "" : s.substring(s.length - ctxN);
+        s = null;
+        html += esc(head) + "<span class=\"gap\">…</span>" + esc(tail);
+      }
+      if (s !== null) html += esc(s);
+    } else if (op.t === "-" && side === "doc") html += op.ignored ? esc(op.s) : "<del>" + esc(op.s) + "</del>";
+    else if (op.t === "+" && side === "pdf") html += op.ignored ? esc(op.s) : "<ins>" + esc(op.s) + "</ins>";
+  });
+  return html;
+}
+var TYPE_NAME = { miss: "抜け", diff: "違い", extra: "原稿にない文字", order: "順番", table: "表" };
+var filter = "all";
+function render() {
+  var R = state.result, D = state.docx, Pd = state.pdf;
+  var cnt = { miss: 0, diff: 0, extra: 0, order: 0 };
+  R.issues.forEach(function (x) { cnt[x.type]++; });
+  var tblBad = D.tables.filter(function (t) { return t.rows > 0 && t.found < t.rows; }).length;
+  var cards = [
+    ["all", "ok", Math.round(R.ok * 100 / Math.max(1, R.total)) + "%", "原稿と同じだった段落 (" + R.ok + " / " + R.total + ")"],
+    ["miss", "miss", cnt.miss, "抜け"], ["diff", "diff", cnt.diff, "違い"], ["extra", "extra", cnt.extra, "原稿にない文字"],
+    ["order", "order", cnt.order, "順番"], ["table", "table", tblBad + " / " + D.tables.length, "行が足りない表"]
+  ];
+  $("#summary").innerHTML = cards.map(function (c) {
+    return "<div class=\"card " + c[1] + (filter === c[0] ? " sel" : "") + "\" data-f=\"" + c[0] + "\"><div class=\"n\">" + c[2] + "</div><div class=\"l\">" + c[3] + "</div></div>";
+  }).join("");
+  Array.prototype.forEach.call(document.querySelectorAll(".card"), function (el) { el.onclick = function () { filter = el.getAttribute("data-f"); render(); }; });
+  var notes = [];
+  notes.push("PDF " + Pd.pages.length + " ページ、Word の図 " + D.images + " 個 / PDF の画像 " + Pd.images + " 個" + (D.images !== Pd.images ? "（図として貼った表や、PDF にした図は画像として数えないことがあります）" : "") + "。");
+  if (R.orderNote) notes.push(R.orderNote);
+  if (Pd.s.length < 50) notes.push("PDF から文字をほとんど読み取れませんでした。文字をアウトライン化した PDF や、画像の PDF では照合できません。");
+  $("#sumNote").textContent = notes.join(" ");
+
+  var html = "", list = [];
+  if (filter === "table" || filter === "all") {
+    D.tables.forEach(function (t) {
+      if (filter === "all" && t.found >= t.rows) return;
+      list.push({ type: "table", table: t, at: t.items.length && t.items[0].at !== undefined ? t.items[0].at : -1 });
+    });
+  }
+  R.issues.forEach(function (x) { if (filter === "all" || filter === x.type) list.push(x); });
+  if (list.length === 0) html = "<div class=\"issue\"><span class=\"badge ok\">OK</span> " + (filter === "all" ? "見つかった所はありません。" : "この種類の見つかった所はありません。") + "</div>";
+  list.forEach(function (x, n) {
+    var id = "i" + n, pg = 0, body = "", kind = "";
+    if (x.type === "miss") {
+      kind = x.item.label + (x.minor ? "（短い段落）" : "");
+      var nb = neighborPage(x.item);
+      pg = nb;
+      body = row("原稿", esc(short(x.item.text, 300))) + (nb ? row("", "<span class=\"kind\">前後の段落は " + nb + " ページあたりにあります</span>") : "");
+    } else if (x.type === "diff") {
+      kind = x.item.label + "・" + x.count + " 文字";
+      pg = pageOf(firstEditAt(x));
+      body = row("原稿", renderOps(x.ops, "doc")) + row("PDF", renderOps(x.ops, "pdf"));
+    } else if (x.type === "extra") {
+      kind = x.text.length + " 文字";
+      pg = pageOf(x.at);
+      body = row("PDF", esc(short(x.text, 300)));
+    } else if (x.type === "order") {
+      kind = x.items.length + " 段落";
+      pg = pageOf(x.at);
+      body = row("原稿", esc(short(x.items[0].text, 120)) + (x.items.length > 1 ? " ほか" : "")) + row("", "<span class=\"kind\">原稿の順番と違う所にあります（ページのつながりの順番を確かめてください）</span>");
+    } else if (x.type === "table") {
+      var t = x.table;
+      kind = "表" + t.no + "（" + t.rows + " 行）";
+      pg = x.at >= 0 ? pageOf(x.at) : 0;
+      body = row("", t.lost ? "<b>この表は PDF に見当たりません</b>（" + t.rows + " 行のうち、PDF で見つかったのは " + t.found + " 行だけです。同じ文字がほかの所にあっただけかもしれません）"
+                              : "PDF にある行 " + t.found + " / " + t.rows + "（足りない行は「抜け」「違い」に出ています）") +
+             row("原稿", esc(short(t.items.length ? t.items[0].text + (t.items[1] ? "／" + t.items[1].text : "") : "", 160)));
+    }
+    x._pg = pg;
+    html += "<div class=\"issue " + x.type + "\" id=\"" + id + "\"><div class=\"head\"><span class=\"badge " + x.type + "\">" + TYPE_NAME[x.type] + "</span><span class=\"kind\">" + esc(kind) + "</span>" +
+      (pg ? "<span class=\"kind\">" + pg + " ページ</span>" : "") +
+      "<span class=\"pg\">" + (pg ? "<button class=\"ghost\" data-n=\"" + n + "\">ページを見る</button>" : "") + "</span>" +
+      "<label class=\"check\"><input type=\"checkbox\" data-c=\"" + id + "\"> 確認済み</label></div>" + body + "</div>";
+  });
+  $("#list").innerHTML = html;
+  Array.prototype.forEach.call(document.querySelectorAll(".pg button"), function (b) {
+    b.onclick = function () { showIssue(list[+b.getAttribute("data-n")]); };
+  });
+  Array.prototype.forEach.call(document.querySelectorAll("input[data-c]"), function (c) {
+    c.onchange = function () { document.getElementById(c.getAttribute("data-c")).classList.toggle("checked", c.checked); };
+  });
+  state.list = list;
+}
+function row(k, v) { return "<div class=\"row\"><div class=\"k\">" + k + "</div><div class=\"txt\">" + v + "</div></div>"; }
+function firstEditAt(x) {
+  var p = x.at;
+  for (var i = 0; i < x.ops.length; i++) { var op = x.ops[i]; if (op.t !== "=" && !op.ignored) return p; if (op.t !== "-") p += op.s.length; }
+  return x.at;
+}
+function neighborPage(item) {
+  var items = state.docx.items, i = items.indexOf(item), j;
+  for (j = 1; j < 30; j++) {
+    if (i - j >= 0 && items[i - j].at !== undefined && items[i - j].status) return pageOf(items[i - j].at);
+    if (i + j < items.length && items[i + j].at !== undefined && items[i + j].status) return pageOf(items[i + j].at);
+  }
+  return 0;
+}
+
+// ---------------- PDF のページを表示 (その場所に印を付ける) ----------------
+var pv = { page: 1, marks: null };
+function showIssue(x) {
+  var a = -1, b = -1;
+  if (x.type === "diff") {
+    var p = x.at, first = -1, last = -1;
+    x.ops.forEach(function (op) {
+      if (op.t === "-") { if (!op.ignored) { if (first < 0) first = p; last = p + 1; } return; }
+      if (op.t === "+" && !op.ignored) { if (first < 0) first = p; last = p + op.s.length; }
+      p += op.s.length;
+    });
+    a = first; b = last;
+  } else if (x.type === "extra") { a = x.at; b = x.end; }
+  else if (x.type === "order") { a = x.at; b = x.at + x.items[0].norm.length; }
+  else if (x.type === "table" && x.at >= 0) { a = x.at; b = x.at + 30; }
+  pv.marks = a >= 0 ? { a: a, b: b } : null;
+  openPage(x._pg || 1);
+}
+async function openPage(no) {
+  var doc = state.pdf.doc;
+  no = Math.max(1, Math.min(doc.numPages, no));
+  pv.page = no;
+  var page = await doc.getPage(no), base = page.getViewport({ scale: 1 });
+  var scale = Math.min(2, Math.max(0.6, (Math.min(window.innerWidth * 0.9, 1000)) / base.width));
+  var vp = page.getViewport({ scale: scale }), cv = $("#pvCanvas"), ctx = cv.getContext("2d");
+  cv.width = vp.width; cv.height = vp.height;
+  $("#pvTitle").textContent = no + " / " + doc.numPages + " ページ";
+  if (!$("#pageView").open) $("#pageView").showModal();
+  await page.render({ canvasContext: ctx, viewport: vp }).promise;
+  // 印: 照合で使った文字の位置から、PDF の文字のまとまりを探して枠で囲む
+  if (pv.marks) {
+    var pos = state.pdf.pos, span = {}, order = [], i, pg = state.pdf.pages[no - 1];
+    for (i = Math.max(0, pv.marks.a); i < Math.min(pos.length, pv.marks.b); i++) {
+      if (pos[i].p !== no - 1) continue;
+      var key = pos[i].i;
+      if (!span[key]) { span[key] = { lo: pos[i].c, hi: pos[i].c, n: pos[i].n }; order.push(key); }
+      else { span[key].lo = Math.min(span[key].lo, pos[i].c); span[key].hi = Math.max(span[key].hi, pos[i].c); }
+    }
+    ctx.lineWidth = 3; ctx.strokeStyle = "rgba(220,30,30,.9)"; ctx.fillStyle = "rgba(255,220,0,.3)";
+    var firstY = null;
+    order.forEach(function (key) {
+      var it = pg.items[key], sp = span[key], t = pdfjsLib.Util.transform(vp.transform, it.tr);
+      var fs = Math.hypot(t[2], t[3]) || 10, len = Math.max(1, sp.n), f0 = sp.lo / len, f1 = (sp.hi + 1) / len, x, y, w, h;
+      var vertical = it.dir === "ttb" || Math.abs(t[1]) > Math.abs(t[0]);
+      if (vertical) {
+        var L = Math.max(it.h, it.w) * scale || fs * len;
+        w = fs * 1.2; x = t[4] - fs * 0.6; y = t[5] + L * f0; h = Math.max(fs, L * (f1 - f0));
+      } else {
+        var Wd = it.w * scale || fs * len;
+        x = t[4] + Wd * f0; w = Math.max(fs * 0.8, Wd * (f1 - f0)); h = fs * 1.25; y = t[5] - fs;
+      }
+      ctx.fillRect(x - 3, y - 3, w + 6, h + 6); ctx.strokeRect(x - 3, y - 3, w + 6, h + 6);
+      if (firstY === null) firstY = y;
+    });
+    // 印の所まで動かす
+    if (firstY !== null) { var wrap = document.querySelector(".canvasWrap"); wrap.scrollTop = Math.max(0, firstY - wrap.clientHeight / 3); }
+  }
+}
+$("#pvClose").onclick = function () { $("#pageView").close(); };
+$("#pvPrev").onclick = function () { openPage(pv.page - 1); };
+$("#pvNext").onclick = function () { openPage(pv.page + 1); };
+
+// ---------------- ファイルの受け取り ----------------
+function setupDrop(sel, key, ext) {
+  var el = $(sel), input = el.querySelector("input");
+  function take(f) {
+    if (!f) return;
+    if (!new RegExp("\\." + ext + "$", "i").test(f.name)) { showError("「" + f.name + "」は ." + ext + " のファイルではありません。"); return; }
+    state["file_" + key] = f;
+    el.querySelector(".fname").textContent = f.name;
+    el.classList.add("done");
+    $("#run").disabled = !(state.file_docx && state.file_pdf);
+  }
+  input.onchange = function () { take(input.files[0]); };
+  el.addEventListener("dragover", function (e) { e.preventDefault(); el.classList.add("over"); });
+  el.addEventListener("dragleave", function () { el.classList.remove("over"); });
+  el.addEventListener("drop", function (e) { e.preventDefault(); el.classList.remove("over"); take(e.dataTransfer.files[0]); });
+}
+setupDrop("#dropDocx", "docx", "docx");
+setupDrop("#dropPdf", "pdf", "pdf");
+// ファイルをページの外に落としたときに、ブラウザがファイルを開いてしまわないように
+window.addEventListener("dragover", function (e) { e.preventDefault(); });
+window.addEventListener("drop", function (e) { e.preventDefault(); });
+
+function showError(msg) { $("#err").innerHTML = "<div class=\"error\">" + esc(msg) + "</div>"; }
+function opts() { return { notes: $("#optNotes").checked, punct: $("#optPunct").checked, labels: $("#optLabels").checked, heads: $("#optHeads").checked }; }
+$("#run").onclick = async function () {
+  var btn = $("#run"), prog = function (m) { $("#progress").textContent = m; };
+  $("#err").innerHTML = ""; btn.disabled = true; filter = "all";
+  try {
+    var o = opts();
+    prog("Word 原稿を読んでいます…");
+    state.docx = await readDocx(await state.file_docx.arrayBuffer());
+    prog("PDF を読んでいます…");
+    state.pdf = await readPdf(await state.file_pdf.arrayBuffer(), o, prog);
+    state.docx.tables.forEach(function (t) { t.found = 0; });
+    state.result = await compare(state.docx, state.pdf, o, prog);
+    prog("照合が終わりました（" + state.file_docx.name + " と " + state.file_pdf.name + "）");
+    $("#results").hidden = false; $("#help").hidden = true;
+    render();
+  } catch (e) {
+    prog("");
+    showError("照合できませんでした: " + (e && e.message ? e.message : e));
+  } finally { btn.disabled = false; }
+};
+$("#printBtn").onclick = function () { window.print(); };
+$("#saveBtn").onclick = function () {
+  var css = document.querySelector("style").textContent;
+  var html = "<!doctype html><html lang=\"ja\"><head><meta charset=\"utf-8\"><title>組版チェックの結果</title><style>" + css +
+    " .pg,.check{display:none}</style></head><body><main><h2>組版チェックの結果</h2><p class=\"note\">" + esc(state.file_docx.name) + " と " + esc(state.file_pdf.name) +
+    "（" + new Date().toLocaleString("ja-JP") + "）</p>" + $("#summary").outerHTML + $("#sumNote").outerHTML + $("#list").outerHTML + "</main></body></html>";
+  var a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+  a.download = "組版チェックの結果_" + state.file_pdf.name.replace(/\.pdf$/i, "") + ".html";
+  document.body.appendChild(a); a.click(); a.remove();
+};
+// テスト用 (このページの中だけで使う)
+window.__kumihanCheck = { readDocx: readDocx, readPdf: readPdf, compare: compare, normalize: normalize, diff: diff, state: state };
+</script>
+</body>
+</html>
