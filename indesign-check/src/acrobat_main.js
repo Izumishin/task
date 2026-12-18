@@ -532,18 +532,26 @@
     });
 
     // ---------- メニューとボタン ----------
+    var akMenuError = "";
     try {
-        app.addSubMenu({ cName: "AkajiCheckMenu", cUser: "赤字チェック", cParent: "Edit", nPos: 0 });
+        app.addSubMenu({ cName: "AkajiCheckMenu", cUser: "赤字チェック", cParent: "Edit" });
         app.addMenuItem({ cName: "AkajiCheckReflect", cUser: "赤字の反映チェック（赤字PDFを開いて実行）", cParent: "AkajiCheckMenu",
             cExec: "AkajiCheck_reflect(event.target);", cEnable: "event.rc = (event.target != null);" });
         app.addMenuItem({ cName: "AkajiCheckKahan", cUser: "下版前チェック（責了PDFを開いて実行）", cParent: "AkajiCheckMenu",
             cExec: "AkajiCheck_kahan(event.target);", cEnable: "event.rc = (event.target != null);" });
         app.addMenuItem({ cName: "AkajiCheckExport", cUser: "赤字リストを書き出す（DTP用）", cParent: "AkajiCheckMenu",
             cExec: "AkajiCheck_export(event.target);", cEnable: "event.rc = (event.target != null);" });
-    } catch (e) {}
+    } catch (e) {
+        akMenuError = String(e);
+    }
     try {
         app.addToolButton({ cName: "AkajiCheckReflectBtn", cLabel: "赤字反映チェック", cTooltext: "赤字の反映チェック（赤字PDFを開いて実行）",
             cExec: "AkajiCheck_reflect(event.target);", cEnable: "event.rc = (event.target != null);" });
         app.addToolButton({ cName: "AkajiCheckKahanBtn", cLabel: "下版前チェック", cTooltext: "下版前チェック（責了PDFを開いて実行）",
             cExec: "AkajiCheck_kahan(event.target);", cEnable: "event.rc = (event.target != null);" });
     } catch (e2) {}
+    if (akMenuError) {
+        app.alert({ cTitle: "赤字チェック", nIcon: 0,
+            cMsg: "AkajiCheck.js は読み込まれましたが、メニューを追加できませんでした。\n担当者にこの文面を伝えてください。\n\n" + akMenuError });
+    }
+    try { console.println("AkajiCheck.js loaded" + (akMenuError ? " (menu error: " + akMenuError + ")" : "")); } catch (e3) {}

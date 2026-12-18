@@ -774,18 +774,26 @@
     });
 
     // ---------- \u30E1\u30CB\u30E5\u30FC\u3068\u30DC\u30BF\u30F3 ----------
+    var akMenuError = "";
     try {
-        app.addSubMenu({ cName: "AkajiCheckMenu", cUser: "\u8D64\u5B57\u30C1\u30A7\u30C3\u30AF", cParent: "Edit", nPos: 0 });
+        app.addSubMenu({ cName: "AkajiCheckMenu", cUser: "\u8D64\u5B57\u30C1\u30A7\u30C3\u30AF", cParent: "Edit" });
         app.addMenuItem({ cName: "AkajiCheckReflect", cUser: "\u8D64\u5B57\u306E\u53CD\u6620\u30C1\u30A7\u30C3\u30AF\uFF08\u8D64\u5B57PDF\u3092\u958B\u3044\u3066\u5B9F\u884C\uFF09", cParent: "AkajiCheckMenu",
             cExec: "AkajiCheck_reflect(event.target);", cEnable: "event.rc = (event.target != null);" });
         app.addMenuItem({ cName: "AkajiCheckKahan", cUser: "\u4E0B\u7248\u524D\u30C1\u30A7\u30C3\u30AF\uFF08\u8CAC\u4E86PDF\u3092\u958B\u3044\u3066\u5B9F\u884C\uFF09", cParent: "AkajiCheckMenu",
             cExec: "AkajiCheck_kahan(event.target);", cEnable: "event.rc = (event.target != null);" });
         app.addMenuItem({ cName: "AkajiCheckExport", cUser: "\u8D64\u5B57\u30EA\u30B9\u30C8\u3092\u66F8\u304D\u51FA\u3059\uFF08DTP\u7528\uFF09", cParent: "AkajiCheckMenu",
             cExec: "AkajiCheck_export(event.target);", cEnable: "event.rc = (event.target != null);" });
-    } catch (e) {}
+    } catch (e) {
+        akMenuError = String(e);
+    }
     try {
         app.addToolButton({ cName: "AkajiCheckReflectBtn", cLabel: "\u8D64\u5B57\u53CD\u6620\u30C1\u30A7\u30C3\u30AF", cTooltext: "\u8D64\u5B57\u306E\u53CD\u6620\u30C1\u30A7\u30C3\u30AF\uFF08\u8D64\u5B57PDF\u3092\u958B\u3044\u3066\u5B9F\u884C\uFF09",
             cExec: "AkajiCheck_reflect(event.target);", cEnable: "event.rc = (event.target != null);" });
         app.addToolButton({ cName: "AkajiCheckKahanBtn", cLabel: "\u4E0B\u7248\u524D\u30C1\u30A7\u30C3\u30AF", cTooltext: "\u4E0B\u7248\u524D\u30C1\u30A7\u30C3\u30AF\uFF08\u8CAC\u4E86PDF\u3092\u958B\u3044\u3066\u5B9F\u884C\uFF09",
             cExec: "AkajiCheck_kahan(event.target);", cEnable: "event.rc = (event.target != null);" });
     } catch (e2) {}
+    if (akMenuError) {
+        app.alert({ cTitle: "\u8D64\u5B57\u30C1\u30A7\u30C3\u30AF", nIcon: 0,
+            cMsg: "AkajiCheck.js \u306F\u8AAD\u307F\u8FBC\u307E\u308C\u307E\u3057\u305F\u304C\u3001\u30E1\u30CB\u30E5\u30FC\u3092\u8FFD\u52A0\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002\n\u62C5\u5F53\u8005\u306B\u3053\u306E\u6587\u9762\u3092\u4F1D\u3048\u3066\u304F\u3060\u3055\u3044\u3002\n\n" + akMenuError });
+    }
+    try { console.println("AkajiCheck.js loaded" + (akMenuError ? " (menu error: " + akMenuError + ")" : "")); } catch (e3) {}
