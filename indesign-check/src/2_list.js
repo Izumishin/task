@@ -232,7 +232,7 @@
         var parsed = akParse(readText(file));
         if (!parsed.ok) { return null; }
         var T = allTextNorm(after);
-        var cnt = { ok: 0, ng: 0, chk: 0 }, i, j;
+        var cnt = { ok: 0, ng: 0, chk: 0, skip: 0 }, i, j;
         for (i = 0; i < parsed.list.length; i++) {
             parsed.list[i].judge = akJudge(parsed.list[i], T);
             cnt[parsed.list[i].judge.st]++;
@@ -251,7 +251,7 @@
         return { file: file, parsed: parsed, cnt: cnt, unexplained: unexplained };
     }
 
-    var AK_ST = { ok: "○ 反映済み", ng: "× 未反映", chk: "△ 要確認" };
+    var AK_ST = { ok: "○ 反映済み", ng: "× 未反映", chk: "△ 要確認", skip: "－ 判定しない" };
 
     function akajiCell(a) {
         var h = "";

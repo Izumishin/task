@@ -457,9 +457,9 @@
         return false;
     }
 
-    // 修正後の版で、赤字の場所が今どうなっているか（前後の文字の間を取り出す）
-    //   戻り値：文字列（"" は消えた）／ null は場所が見つからない
-    function akAfterText(ins, T) {
+    // 修正後の版で、赤字の場所を探す（前後の文字の間）
+    //   戻り値：{ s, e }（T の中で、L の直後〜R の直前。s===e なら間に文字なし）／ null は見つからない
+    function akLocate(ins, T) {
         var O = akNorm(ins.O || ""), N = akNorm(ins.N || ""), L = akNorm(ins.L || ""), R = akNorm(ins.R || "");
         var room = Math.max(O.length, N.length) + 40;
         function between(l, r) {
@@ -469,50 +469,135 @@
                 var i = T.indexOf(l, from);
                 if (i < 0) { return null; }
                 var j = T.indexOf(r, i + l.length);
-                if (j >= 0 && j - (i + l.length) <= room) { return T.substring(i + l.length, j); }
+                if (j >= 0 && j - (i + l.length) <= room) { return { s: i + l.length, e: j }; }
                 from = i + 1;
             }
             return null;
         }
         var r1 = between(L, R);
-        if (r1 !== null) { return r1; }
+        if (r1) { return r1; }
         return between(L.substr(Math.max(0, L.length - 3)), R.substr(0, 3));
+    }
+
+    //   戻り値：文字列（"" は消えた）／ null は場所が見つからない
+    function akAfterText(ins, T) {
+        var loc = akLocate(ins, T);
+        return loc ? T.substring(loc.s, loc.e) : null;
     }
 
     function akIsQuestion(s) { return /[?\uFF1F]/.test(String(s)); }
 
-    // 判定：{ st: "ok" | "ng" | "chk", note, after }
-    //   T：新しい版の文字（akNorm 済み）
-    function akJudge(ins, T) {
-        var res = akJudgeMain(ins, T);
-        res.after = (ins.L || ins.R) ? akAfterText(ins, T) : null;
+    // 著者への質問・確認（判定しない）
+    function akIsQuery(s) {
+        s = String(s);
+        return akIsQuestion(s) || /ようです|でしょうか|ませんか|ください|確認|ご検討|要検討/.test(s);
+    }
+
+    // 記号の呼び名 → 文字（akNorm 済みの文字で書く）
+    var AK_SYMS = [
+        ["カンマ", ","], ["コンマ", ","], ["読点", "、"], ["句点", "。"], ["ピリオド", "."], ["中黒", "・"], ["中点", "・"],
+        ["ナカグロ", "・"], ["セミコロン", ";"], ["コロン", ":"], ["ハイフン", "-\u2010"], ["ダーシ", "\u2014\u2015"],
+        ["ダッシュ", "\u2014\u2015"], ["波ダッシュ", "\u301C~"], ["スラッシュ", "/"]
+    ];
+    function akSymOf(name) {
+        for (var i = 0; i < AK_SYMS.length; i++) { if (AK_SYMS[i][0] === name) { return AK_SYMS[i][1]; } }
+        return null;
+    }
+    function akCountIn(t, set) {
+        var n = 0;
+        for (var i = 0; i < t.length; i++) { if (set.indexOf(t.charAt(i)) >= 0) { n++; } }
+        return n;
+    }
+
+    // 指示文（メモ）から、何を確かめればよいかを読み取る
+    function akRuleOf(memo) {
+        var m = String(memo || "").replace(/（手書き[^）]*）/g, "");
+        var r = { query: akIsQuery(m), del: false, kata: false, maru: false, sup: false, sub: false,
+                  swap: null, tsume: false, ake: false, kaigyo: false, oikomi: false, any: false };
+        if (/トル|削除|とる/.test(m) && !/トルツメ.*\?/.test(m)) { r.del = true; }
+        if (/片パーレン|片かっこ|片括弧/.test(m)) { r.kata = true; }
+        else if (/パーレン|丸かっこ|丸括弧/.test(m)) { r.maru = true; }
+        if (/上付/.test(m)) { r.sup = true; }
+        if (/下付/.test(m)) { r.sub = true; }
+        var names = [];
+        for (var i = 0; i < AK_SYMS.length; i++) { names.push(AK_SYMS[i][0]); }
+        names.sort(function (x, y) { return y.length - x.length; });
+        var re = new RegExp("(" + names.join("|") + ")を(" + names.join("|") + ")に");
+        var mm = m.match(re);
+        if (mm) { r.swap = { from: akSymOf(mm[1]), to: akSymOf(mm[2]), fromName: mm[1], toName: mm[2] }; }
+        if (/ツメ|詰め|つめ|ベタ/.test(m) && !r.del) { r.tsume = true; }
+        if (/アキを?入れ|アケ|空け|あけ/.test(m)) { r.ake = true; }
+        if (/改行/.test(m) && !/改行しない|改行トル/.test(m)) { r.kaigyo = true; }
+        if (/追い込|追込|改行トル/.test(m)) { r.oikomi = true; }
+        r.any = r.del || r.kata || r.maru || r.sup || r.sub || !!r.swap || r.tsume || r.ake || r.kaigyo || r.oikomi;
+        return r;
+    }
+
+    // 判定：{ st: "ok" | "ng" | "chk" | "skip", note, after, loc }
+    //   T  ：新しい版の文字（akNorm 済み）
+    //   geo：位置で確かめる関数（Acrobat のみ）。geo(名前, ins, loc) → true / false / null（分からない）
+    //        名前：sup, sub, tsume, ake, gap（すき間が変わったか）, kaigyo, oikomi
+    function akJudge(ins, T, geo) {
+        var loc = (ins.L || ins.R) ? akLocate(ins, T) : null;
+        var res = akJudgeMain(ins, T, loc, geo || null);
+        res.after = loc ? T.substring(loc.s, loc.e) : null;
+        res.loc = loc;
         return res;
     }
 
-    function akJudgeMain(ins, T) {
+    function akJudgeMain(ins, T, loc, geo) {
         var k = ins.kind;
         var O = akNorm(ins.O || ""), N = akNorm(ins.N || ""), L = akNorm(ins.L || ""), R = akNorm(ins.R || "");
         var L3 = L.substr(Math.max(0, L.length - 3)), R3 = R.substr(0, 3);
         function found(p) { return p !== "" && T.indexOf(p) >= 0; }
 
-        // 印（ハイライト・囲みなど）＋指示文：文字が変わったかどうかで判定
-        if (k === "comment") {
-            if (O === "") {
-                if (L || R) { return { st: "chk", note: "文字のない所（アキなど）への指示：目で確認" }; }
-                return { st: "chk", note: "対象の文字が読み取れない" };
+        // 印（ハイライト・囲みなど）＋指示文、指示文だけ：指示の中身を読んで判定
+        if (k === "comment" || k === "other") {
+            var rule = akRuleOf(ins.memo);
+            if (rule.query) { return { st: "skip", note: "著者への質問・確認（判定しない）" }; }
+            if (!ins.L && !ins.R) {
+                if (!ins.memo || ins.memo === "（手書き）") { return { st: "skip", note: "手書きだけ（判定しない）" }; }
+                return { st: "chk", note: "指示の場所が分からない：目で確認" };
             }
-            // 同じ文が2回ある（重複）こともあるので、前後の文字は短くしない
-            var same = found(L + O + R);
-            var q = akIsQuestion(ins.memo || "");
-            if (same) {
-                if (q) { return { st: "chk", note: "質問：変化なし（回答を確認）" }; }
-                if (!ins.memo) { return { st: "chk", note: "指示なし・変化なし" }; }
-                return { st: "ng", note: "変化なし（未反映の可能性）" };
+            if (!loc) { return { st: "chk", note: "場所が見つからない（まわりの文字も変わった）：目で確認" }; }
+            var after = T.substring(loc.s, loc.e);
+            var fails = [], oks = [], unknown = [];
+            function put(v, okText, ngText) {
+                if (v === true) { oks.push(okText); } else if (v === false) { fails.push(ngText); } else { unknown.push(okText); }
             }
-            return { st: "chk", note: q ? "質問：変化あり（内容を確認）" : "変化あり（指示どおりか目で確認）" };
-        }
-        if (k === "other") {
-            return { st: "chk", note: akIsQuestion(ins.memo || "") ? "質問：回答を確認" : "指示文・手書きは目で確認" };
+            function g(name) { return geo ? geo(name, ins, loc) : null; }
+            if (rule.del) { put(O === "" ? null : after.indexOf(O) < 0, "トル", "トルになっていない"); }
+            if (rule.kata || rule.maru) {
+                var d = O.replace(/[^0-9]/g, "");
+                var want = rule.kata ? new RegExp("^" + d + "\\)$") : new RegExp("^\\(" + d + "\\)$");
+                put(d === "" ? null : want.test(after), rule.kata ? "片パーレン" : "パーレン",
+                    (rule.kata ? "片パーレン" : "パーレン") + "になっていない（今：" + after + "）");
+            }
+            if (rule.sup) { put(g("sup"), "上付き", "上付きになっていない"); }
+            if (rule.sub) { put(g("sub"), "下付き", "下付きになっていない"); }
+            if (rule.swap) {
+                var src = O !== "" ? O : after;
+                var had = akCountIn(O !== "" ? O : after, rule.swap.from);
+                var left = akCountIn(after, rule.swap.from);
+                if (O === "" && left > 0) { put(false, "", rule.swap.fromName + "が残っている"); }
+                else if (had === 0) { put(null, rule.swap.toName + "に", ""); }
+                else { put(left === 0 && akCountIn(after, rule.swap.to) > 0, rule.swap.toName + "に", rule.swap.fromName + "が残っている"); }
+            }
+            if (rule.tsume) { put(g("tsume"), "ツメ", "アキが詰まっていない"); }
+            if (rule.ake) { put(g("ake"), "アキ", "アキが入っていない"); }
+            if (rule.kaigyo) { put(g("kaigyo"), "改行", "改行されていない"); }
+            if (rule.oikomi) { put(g("oikomi"), "追い込み", "追い込まれていない"); }
+
+            if (fails.length) { return { st: "ng", note: "未反映：" + fails.join("・") }; }
+            if (oks.length && !unknown.length) { return { st: "ok", note: oks.join("・") }; }
+            if (oks.length) { return { st: "chk", note: oks.join("・") + "はOK。" + unknown.join("・") + "は目で確認" }; }
+            // 指示の中身が読めないときは、その場所が変わったかどうかで判定
+            var changed;
+            if (O !== "") { changed = after !== O; }
+            else { changed = after !== "" ? true : g("gap"); }
+            if (changed === true) { return { st: "ok", note: "変化あり" }; }
+            if (changed === false) { return { st: "ng", note: "未反映：変化なし" }; }
+            return { st: "chk", note: "目で確認" };
         }
         if ((k === "replace" || k === "insert") && N === "") { return { st: "chk", note: "入れる文字が空" }; }
         if ((k === "replace" || k === "insert") && akHasWord(ins.N)) { return { st: "chk", note: "指示語のため目視で確認" }; }
@@ -525,14 +610,19 @@
             else if (k === "insert") { good = l + N + r; bad = l + r; }
             else { good = l + r; bad = l + O + r; }
             if (found(good)) { return { st: "ok", note: note }; }
-            if (found(bad)) { return { st: "ng", note: note }; }
+            if (found(bad)) { return { st: "ng", note: "未反映" + (note ? "（" + note + "）" : "") }; }
             return null;
         }
         var r1 = test(L, R, "");
         if (r1) { return r1; }
         var r2 = test(L3, R3, "前後3文字で判定");
         if (r2) { return r2; }
-        return { st: "chk", note: "まわりの文字も変わっているため目視で確認" };
+        if (loc) {
+            var af = T.substring(loc.s, loc.e);
+            if (k === "delete" && af.indexOf(O) < 0) { return { st: "ok", note: "まわりも変更あり" }; }
+            if (k !== "delete" && af.indexOf(N) >= 0) { return { st: "ok", note: "まわりも変更あり" }; }
+        }
+        return { st: "chk", note: "まわりの文字も変わっているため目で確認" };
     }
 
     // 変更箇所（前の文字・後の文字）が、この赤字で説明できるか
@@ -815,7 +905,7 @@
         var parsed = akParse(readText(file));
         if (!parsed.ok) { return null; }
         var T = allTextNorm(after);
-        var cnt = { ok: 0, ng: 0, chk: 0 }, i, j;
+        var cnt = { ok: 0, ng: 0, chk: 0, skip: 0 }, i, j;
         for (i = 0; i < parsed.list.length; i++) {
             parsed.list[i].judge = akJudge(parsed.list[i], T);
             cnt[parsed.list[i].judge.st]++;
@@ -834,7 +924,7 @@
         return { file: file, parsed: parsed, cnt: cnt, unexplained: unexplained };
     }
 
-    var AK_ST = { ok: "○ 反映済み", ng: "× 未反映", chk: "△ 要確認" };
+    var AK_ST = { ok: "○ 反映済み", ng: "× 未反映", chk: "△ 要確認", skip: "－ 判定しない" };
 
     function akajiCell(a) {
         var h = "";
