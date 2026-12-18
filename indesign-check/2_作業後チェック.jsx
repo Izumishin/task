@@ -1,35 +1,22 @@
 ﻿#target indesign
 /*
   2_作業後チェック.jsx
-  ノンブルを入れ終わったら実行します。
-  - 「1_作業前チェック」で記録した before.txt と今の状態を比べる
-    ・段落数が変わっていないか（改行を消した/増やした）
-    ・数字以外の文字が変わっていないか
-    ・オブジェクトが動いたり消えたりしていないか
-  - 今の状態を after.pdf として書き出す（Acrobatでの比較用）
-  - 結果を check_log.txt に記録する
+  ノンブル入れ（下版前）のあとに実行します。ノンブル以外が変わっていないかを判定し、after.pdf を書き出します。
+  ※このファイルは build.js で自動生成しています。直すときは src/ を編集してください。
 */
 
 (function () {
 
-    // ===== 共通処理 =====
+    // ================================================================
+    //  共通処理（src/common.js）
+    //  ※このブロックは build.js で各スクリプトに埋め込まれます。
+    //    直接 .jsx を直さず、src/ を直して node build.js を実行してください。
+    // ================================================================
+
+    var SNAP_VERSION = "v2";
 
     function stripDigits(s) {
         return String(s).replace(/[0-9\uFF10-\uFF19]/g, "");
-    }
-
-    function storyText(story) {
-        var t = String(story.contents);
-        try {
-            var tbls = story.tables;
-            for (var i = 0; i < tbls.length; i++) {
-                var cells = tbls[i].cells;
-                for (var j = 0; j < cells.length; j++) {
-                    t += "\u0001" + String(cells[j].contents);
-                }
-            }
-        } catch (e) {}
-        return t;
     }
 
     function enc(s) {
@@ -61,25 +48,27 @@
         return name;
     }
 
-    function takeSnapshot(doc) {
-        var lines = [];
-        var i;
-        var stories = doc.stories;
-        for (i = 0; i < stories.length; i++) {
-            var s = stories[i];
-            lines.push(["STORY", s.id, s.paragraphs.length,
-                enc(stripDigits(storyText(s)))].join("\t"));
-        }
-        var items = doc.allPageItems;
-        for (i = 0; i < items.length; i++) {
-            var it = items[i];
-            var b;
-            try { b = it.geometricBounds; } catch (e) { continue; }
-            var pg = "";
-            try { if (it.parentPage) { pg = it.parentPage.name; } } catch (e2) {}
-            lines.push(["ITEM", it.id, roundBounds(b), enc(pg), enc(itemLabel(it))].join("\t"));
-        }
-        return lines.join("\n");
+    function isAnchored(it) {
+        try { return it.parent && it.parent.constructor.name === "Character"; } catch (e) {}
+        return false;
+    }
+
+    function pad(n) { return (n < 10 ? "0" : "") + n; }
+
+    function nowText() {
+        var d = new Date();
+        return d.getFullYear() + "/" + pad(d.getMonth() + 1) + "/" + pad(d.getDate()) +
+            " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
+    }
+
+    function stampText() {
+        var d = new Date();
+        return d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) +
+            "-" + pad(d.getHours()) + pad(d.getMinutes());
+    }
+
+    function userName() {
+        return $.getenv("USER") || $.getenv("USERNAME") || "";
     }
 
     function writeText(file, str, mode) {
@@ -120,18 +109,6 @@
         }
     }
 
-    function pad(n) { return (n < 10 ? "0" : "") + n; }
-
-    function nowText() {
-        var d = new Date();
-        return d.getFullYear() + "/" + pad(d.getMonth() + 1) + "/" + pad(d.getDate()) +
-            " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
-    }
-
-    function userName() {
-        return $.getenv("USER") || $.getenv("USERNAME") || "";
-    }
-
     function checkFolder(doc) {
         var base = doc.name.replace(/\.indd$/i, "");
         var f = new Folder(doc.filePath.fsName + "/" + base + "_check");
@@ -139,32 +116,192 @@
         return f;
     }
 
-    // ===== 比較処理 =====
+    function appendLog(folder, kind, result) {
+        writeText(new File(folder.fsName + "/check_log.txt"),
+            nowText() + "\t" + kind + "\t" + userName() + "\t" + result + "\n", "a");
+    }
+
+    function openDocOrAlert() {
+        if (app.documents.length === 0) {
+            alert("ドキュメントが開かれていません。INDDファイルを開いてから実行してください。");
+            return null;
+        }
+        var doc = app.activeDocument;
+        if (!doc.saved) {
+            alert("このドキュメントはまだ保存されていません。\n一度保存してから実行してください。");
+            return null;
+        }
+        return doc;
+    }
+
+    // ---------- テキストの取り出し ----------
+    // main  : 本文テキスト（段落は \r 区切り）
+    // cells : 表のセルの文字（1セル1要素）
+    // fns   : 脚注の文字（1脚注1要素）
+    // withRefs=true のときは、ページを調べるための参照も持たせる
+    function collectStory(s, withRefs) {
+        var r = { id: String(s.id), paras: s.paragraphs.length,
+                  main: String(s.contents), cells: [], fns: [] };
+        if (withRefs) { r.story = s; r.cellRefs = []; r.fnRefs = []; }
+        var i, j;
+        try {
+            var tbls = s.tables;
+            for (i = 0; i < tbls.length; i++) {
+                var cells = tbls[i].cells;
+                for (j = 0; j < cells.length; j++) {
+                    r.cells.push(String(cells[j].contents));
+                    if (withRefs) { r.cellRefs.push({ cell: cells[j], table: tbls[i] }); }
+                }
+            }
+        } catch (e) {}
+        try {
+            var fns = s.footnotes;
+            for (i = 0; i < fns.length; i++) {
+                r.fns.push(String(fns[i].texts[0].contents));
+                if (withRefs) { r.fnRefs.push(fns[i]); }
+            }
+        } catch (e2) {}
+        return r;
+    }
+
+    function collectItem(it) {
+        var b;
+        try { b = it.geometricBounds; } catch (e) { return null; }
+        var pg = "";
+        try { if (it.parentPage) { pg = it.parentPage.name; } } catch (e2) {}
+        return { id: String(it.id), bounds: roundBounds(b), page: pg,
+                 label: itemLabel(it), anchored: isAnchored(it) };
+    }
+
+    function joinList(a) {
+        var r = [];
+        for (var i = 0; i < a.length; i++) { r.push(enc(a[i])); }
+        return r.join(",");
+    }
+
+    function splitList(s, n) {
+        var r = [];
+        if (n === 0) { return r; }
+        var p = String(s).split(",");
+        for (var i = 0; i < p.length; i++) { r.push(dec(p[i])); }
+        return r;
+    }
+
+    // ---------- スナップショット（記録ファイル） ----------
+    function snapshotText(doc) {
+        var lines = ["META\t" + SNAP_VERSION + "\t" + enc(doc.name) + "\t" + enc(nowText())];
+        var i;
+        var stories = doc.stories;
+        for (i = 0; i < stories.length; i++) {
+            var st = collectStory(stories[i], false);
+            lines.push(["STORY", st.id, st.paras, st.cells.length, st.fns.length,
+                enc(st.main), joinList(st.cells), joinList(st.fns)].join("\t"));
+        }
+        var items = doc.allPageItems;
+        for (i = 0; i < items.length; i++) {
+            var it = collectItem(items[i]);
+            if (!it) { continue; }
+            lines.push(["ITEM", it.id, it.bounds, enc(it.page), enc(it.label),
+                it.anchored ? "1" : "0"].join("\t"));
+        }
+        return lines.join("\n");
+    }
 
     function parseSnapshot(str) {
-        var res = { stories: {}, storyIds: [], items: {}, itemIds: [], meta: null };
+        var res = { version: "v1", stories: {}, storyIds: [], items: {}, itemIds: [], meta: null };
         var lines = String(str).split(/\r?\n/);
         for (var i = 0; i < lines.length; i++) {
             var c = lines[i].split("\t");
-            if (c[0] === "STORY") {
-                res.stories[c[1]] = { paras: Number(c[2]), text: dec(c[3] || "") };
+            if (c[0] === "META") {
+                if (c[1] === SNAP_VERSION) {
+                    res.version = SNAP_VERSION;
+                    res.meta = { name: dec(c[2] || ""), date: dec(c[3] || "") };
+                } else {
+                    res.meta = { name: dec(c[1] || ""), date: dec(c[2] || "") };
+                }
+            } else if (c[0] === "STORY") {
+                if (res.version === SNAP_VERSION) {
+                    var nc = Number(c[3]), nf = Number(c[4]);
+                    res.stories[c[1]] = { id: c[1], paras: Number(c[2]), main: dec(c[5] || ""),
+                        cells: splitList(c[6] || "", nc), fns: splitList(c[7] || "", nf) };
+                } else {
+                    // 旧形式：数字を抜いた文字だけを記録していた
+                    res.stories[c[1]] = { id: c[1], paras: Number(c[2]), legacy: dec(c[3] || "") };
+                }
                 res.storyIds.push(c[1]);
             } else if (c[0] === "ITEM") {
-                res.items[c[1]] = { bounds: c[2], page: dec(c[3] || ""), label: dec(c[4] || "") };
+                res.items[c[1]] = { id: c[1], bounds: c[2], page: dec(c[3] || ""),
+                    label: dec(c[4] || ""), anchored: c[5] === "1" };
                 res.itemIds.push(c[1]);
-            } else if (c[0] === "META") {
-                res.meta = { name: dec(c[1] || ""), date: dec(c[2] || "") };
             }
         }
         return res;
     }
 
-    function visible(s) {
-        return String(s).replace(/\r/g, "¶").replace(/\n/g, "¶")
-            .replace(/\t/g, "→").replace(/\u0001/g, "｜");
+    function liveState(doc) {
+        var res = { stories: {}, storyIds: [], items: {}, itemIds: [] };
+        var i;
+        var stories = doc.stories;
+        for (i = 0; i < stories.length; i++) {
+            var st = collectStory(stories[i], true);
+            res.stories[st.id] = st;
+            res.storyIds.push(st.id);
+        }
+        var items = doc.allPageItems;
+        for (i = 0; i < items.length; i++) {
+            var it = collectItem(items[i]);
+            if (!it) { continue; }
+            res.items[it.id] = it;
+            res.itemIds.push(it.id);
+        }
+        return res;
     }
 
-    // 最初に違う場所の前後を見せる
+    // 数字を除いた比較用の文字列（旧形式の記録とも比べられる形）
+    function compareText(st, withFootnotes) {
+        if (st.legacy !== undefined) { return st.legacy; }
+        var t = st.main;
+        for (var i = 0; i < st.cells.length; i++) { t += "\u0001" + st.cells[i]; }
+        if (withFootnotes) {
+            for (var j = 0; j < st.fns.length; j++) { t += "\u0002" + st.fns[j]; }
+        }
+        return stripDigits(t);
+    }
+
+    // オブジェクトの変化（アンカー付きオブジェクトは文字と一緒に動くので位置は見ない）
+    function compareItems(before, after) {
+        var res = { removed: [], moved: [], added: [] };
+        var i, id, b, a;
+        for (i = 0; i < before.itemIds.length; i++) {
+            id = before.itemIds[i];
+            b = before.items[id];
+            a = after.items[id];
+            if (!a) {
+                if (!b.anchored) { res.removed.push(b); }
+            } else if (!b.anchored && !a.anchored && a.bounds !== b.bounds) {
+                res.moved.push(b);
+            }
+        }
+        for (i = 0; i < after.itemIds.length; i++) {
+            id = after.itemIds[i];
+            if (!before.items[id] && !after.items[id].anchored) { res.added.push(after.items[id]); }
+        }
+        return res;
+    }
+
+    function pageText(p) {
+        return p ? "（" + p + "ページ）" : "（ページ外/マスター）";
+    }
+
+    // ================================================================
+    //  2_作業後チェック：ノンブル以外が変わっていないかを判定する（下版前用）
+    // ================================================================
+
+    function visible(s) {
+        return String(s).replace(/\r/g, "¶").replace(/\n/g, "¶")
+            .replace(/\t/g, "→").replace(/[\u0001\u0002]/g, "｜");
+    }
+
     function diffContext(a, b) {
         var n = Math.min(a.length, b.length);
         var i = 0;
@@ -179,52 +316,47 @@
         return h.length > 20 ? h.substr(0, 20) + "…" : h;
     }
 
-    function pageText(p) {
-        return p ? "（" + p + "ページ）" : "（ページ外/マスター）";
-    }
-
     function compare(before, after) {
         var ng = [];
         var info = [];
-        var i, id, b, a;
+        var i, id, b, a, bt, at;
+        var withFn = before.version === SNAP_VERSION;
 
         for (i = 0; i < before.storyIds.length; i++) {
             id = before.storyIds[i];
             b = before.stories[id];
             a = after.stories[id];
+            bt = compareText(b, withFn);
             if (!a) {
-                ng.push("・テキストが削除されています：「" + headOf(b.text) + "」");
-            } else if (a.paras !== b.paras) {
+                ng.push("・テキストが削除されています：「" + headOf(bt) + "」");
+                continue;
+            }
+            at = compareText(a, withFn);
+            if (a.paras !== b.paras) {
                 var kind = a.paras < b.paras ? "改行が消えた" : "改行が増えた";
                 ng.push("・段落数が変わっています：" + b.paras + " → " + a.paras +
-                    "（" + kind + "可能性）\n" + diffContext(b.text, a.text));
-            } else if (a.text !== b.text) {
-                ng.push("・数字以外の文字が変わっています\n" + diffContext(b.text, a.text));
+                    "（" + kind + "可能性）\n" + diffContext(bt, at));
+            } else if (at !== bt) {
+                ng.push("・数字以外の文字が変わっています\n" + diffContext(bt, at));
             }
         }
         for (i = 0; i < after.storyIds.length; i++) {
             id = after.storyIds[i];
             if (!before.stories[id]) {
-                info.push("・新しいテキストが追加されています：「" + headOf(after.stories[id].text) + "」");
+                info.push("・新しいテキストが追加されています：「" +
+                    headOf(compareText(after.stories[id], true)) + "」");
             }
         }
 
-        for (i = 0; i < before.itemIds.length; i++) {
-            id = before.itemIds[i];
-            b = before.items[id];
-            a = after.items[id];
-            if (!a) {
-                ng.push("・オブジェクトが削除されています：" + b.label + pageText(b.page));
-            } else if (a.bounds !== b.bounds) {
-                ng.push("・オブジェクトの位置かサイズが変わっています：" + b.label + pageText(b.page));
-            }
+        var items = compareItems(before, after);
+        for (i = 0; i < items.removed.length; i++) {
+            ng.push("・オブジェクトが削除されています：" + items.removed[i].label + pageText(items.removed[i].page));
         }
-        for (i = 0; i < after.itemIds.length; i++) {
-            id = after.itemIds[i];
-            if (!before.items[id]) {
-                a = after.items[id];
-                info.push("・オブジェクトが追加されています：" + a.label + pageText(a.page));
-            }
+        for (i = 0; i < items.moved.length; i++) {
+            ng.push("・オブジェクトの位置かサイズが変わっています：" + items.moved[i].label + pageText(items.moved[i].page));
+        }
+        for (i = 0; i < items.added.length; i++) {
+            info.push("・オブジェクトが追加されています：" + items.added[i].label + pageText(items.added[i].page));
         }
         return { ng: ng, info: info };
     }
@@ -245,17 +377,8 @@
         w.show();
     }
 
-    // ===== 作業後の処理 =====
-
-    if (app.documents.length === 0) {
-        alert("ドキュメントが開かれていません。表紙のINDDファイルを開いてから実行してください。");
-        return;
-    }
-    var doc = app.activeDocument;
-    if (!doc.saved) {
-        alert("このドキュメントはまだ保存されていません。\n一度保存してから実行してください。");
-        return;
-    }
+    var doc = openDocOrAlert();
+    if (!doc) { return; }
 
     var folder = checkFolder(doc);
     var snapFile = new File(folder.fsName + "/before.txt");
@@ -270,7 +393,7 @@
     var before, after, result;
     try {
         before = parseSnapshot(readText(snapFile));
-        after = parseSnapshot(takeSnapshot(doc));
+        after = liveState(doc);
         result = compare(before, after);
         exportPdf(doc, new File(folder.fsName + "/after.pdf"));
     } catch (e) {
@@ -306,8 +429,7 @@
         "※このチェックでは数字の変化は見ていません（ノンブルを入れるため）。\n" +
         "　ノンブルの正しさは2.で確認してください。";
 
-    writeText(new File(folder.fsName + "/check_log.txt"),
-        nowText() + "\t作業後\t" + userName() + "\t" + logResult + "\n", "a");
+    appendLog(folder, "作業後", logResult);
 
     showResult(status, body, folder);
 
