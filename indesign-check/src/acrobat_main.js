@@ -33,10 +33,27 @@
         return { x0: minX, y0: minY, x1: maxX, y1: maxY };
     }
 
-    // 1文字ずつの配列（akNorm 済み）。withBoxes=true なら位置も持つ
-    //   { c, p（0始まりのページ）, x0, y0, x1, y1, h（横組みなら true）}
-    function akDocChars(doc, withBoxes) {
-        var chars = [];
+    // 仕上がりサイズ（トリムボックス）。トンボ付きPDFでなければ null
+    function akTrimBox(doc, p) {
+        try {
+            var t = akNormRect(doc.getPageBox("Trim", p));
+            var m = akNormRect(doc.getPageBox("Media", p));
+            if (t[2] - t[0] < 10 || t[3] - t[1] < 10) { return null; }
+            if (Math.abs(t[0] - m[0]) < 1 && Math.abs(t[1] - m[1]) < 1 && Math.abs(t[2] - m[2]) < 1 && Math.abs(t[3] - m[3]) < 1) { return null; }
+            return t;
+        } catch (e) {}
+        return null;
+    }
+
+    function akOutside(b, t) {
+        if (!t) { return false; }
+        var cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2;
+        return cx < t[0] || cx > t[2] || cy < t[1] || cy > t[3];
+    }
+
+    // 単語を読み込む（ページ・文字・位置）
+    function akReadWords(doc, withBoxes) {
+        var words = [];
         var n = doc.numPages;
         var thermo = app.thermometer;
         thermo.duration = n;
@@ -46,37 +63,67 @@
                 thermo.value = p;
                 thermo.text = doc.documentFileName + "：" + (p + 1) + " / " + n + " ページを読み込み中";
                 var nw = doc.getPageNumWords(p);
+                var trim = akTrimBox(doc, p);
                 for (var i = 0; i < nw; i++) {
                     var raw = String(doc.getPageNthWord(p, i, false));
                     if (raw === "") { continue; }
-                    var b = null, horiz = true, bw = 0, bh = 0;
-                    if (withBoxes) {
-                        b = akQuadBox(doc.getPageNthWordQuads(p, i));
-                        bw = b.x1 - b.x0; bh = b.y1 - b.y0;
-                        horiz = raw.length < 2 || bw >= bh;
-                    }
-                    var len = raw.length;
-                    for (var k = 0; k < len; k++) {
-                        var c = akNorm(raw.charAt(k));
-                        if (c === "") { continue; }
-                        var ch = { c: c, p: p };
-                        if (withBoxes) {
-                            ch.h = horiz;
-                            if (horiz) {
-                                ch.x0 = b.x0 + bw * k / len; ch.x1 = b.x0 + bw * (k + 1) / len; ch.y0 = b.y0; ch.y1 = b.y1;
-                            } else {
-                                ch.y1 = b.y1 - bh * k / len; ch.y0 = b.y1 - bh * (k + 1) / len; ch.x0 = b.x0; ch.x1 = b.x1;
-                            }
+                    var w = { p: p, raw: raw };
+                    if (withBoxes || trim) {
+                        var qb = akQuadBox(doc.getPageNthWordQuads(p, i));
+                        // 仕上がりの外（スラグの日時など）は本文として見ない。
+                        // ただし余白に書き込まれた指示文を探すため、位置つきのときは残しておく
+                        if (akOutside(qb, trim)) {
+                            if (!withBoxes) { continue; }
+                            w.out = true;
                         }
-                        chars.push(ch);
+                        if (withBoxes) { w.b = qb; }
                     }
+                    words.push(w);
                 }
             }
         } finally {
             thermo.end();
         }
+        return words;
+    }
+
+    // 単語から1文字ずつの配列を作る（akNorm 済み）。skip[単語番号] の単語は除く（ページに書き込まれた指示文）
+    //   { c, p（0始まりのページ）, x0, y0, x1, y1, h（横組みなら true）}
+    function akBuildChars(words, skip) {
+        var chars = [];
+        for (var wi = 0; wi < words.length; wi++) {
+            if ((skip && skip[wi]) || words[wi].out) { continue; }
+            var w = words[wi], raw = w.raw, len = raw.length, b = w.b;
+            var bw = b ? b.x1 - b.x0 : 0, bh = b ? b.y1 - b.y0 : 0;
+            var horiz = !b || len < 2 || bw >= bh;
+            // 半角文字は全角の半分の幅として、単語の幅を文字に割り振る
+            var wts = [], tot = 0, acc = 0;
+            for (var m = 0; m < len; m++) {
+                var cc = raw.charCodeAt(m);
+                var wt = (cc < 0x80 || (cc >= 0xFF61 && cc <= 0xFF9F)) ? 0.5 : 1;
+                wts.push(wt); tot += wt;
+            }
+            for (var k = 0; k < len; k++) {
+                var f0 = acc / tot, f1 = (acc + wts[k]) / tot;
+                acc += wts[k];
+                var c = akNorm(raw.charAt(k));
+                if (c === "") { continue; }
+                var ch = { c: c, p: w.p };
+                if (b) {
+                    ch.h = horiz;
+                    if (horiz) {
+                        ch.x0 = b.x0 + bw * f0; ch.x1 = b.x0 + bw * f1; ch.y0 = b.y0; ch.y1 = b.y1;
+                    } else {
+                        ch.y1 = b.y1 - bh * f0; ch.y0 = b.y1 - bh * f1; ch.x0 = b.x0; ch.x1 = b.x1;
+                    }
+                }
+                chars.push(ch);
+            }
+        }
         return chars;
     }
+
+    function akDocChars(doc, withBoxes) { return akBuildChars(akReadWords(doc, withBoxes), null); }
 
     function akJoin(chars, from, to) {
         var s = "";
@@ -90,10 +137,12 @@
         var words = [];
         for (var p = 0; p < doc.numPages; p++) {
             var nw = doc.getPageNumWords(p);
+            var trim = akTrimBox(doc, p);
             for (var i = 0; i < nw; i++) {
                 var t = akNorm(doc.getPageNthWord(p, i, false)).replace(/[0-9]/g, "");
                 if (t === "") { continue; }
                 var b = akQuadBox(doc.getPageNthWordQuads(p, i));
+                if (akOutside(b, trim)) { continue; }
                 words.push({ t: t, p: p, x: b.x0, y: b.y1 });
             }
         }
@@ -145,28 +194,263 @@
         return [Math.min(r[0], r[2]), Math.min(r[1], r[3]), Math.max(r[0], r[2]), Math.max(r[1], r[3])];
     }
 
-    // 赤字の一覧を作る（chars は赤字PDFの文字・位置つき）
-    function akReadInstructions(doc, chars) {
+    // ---------- 赤字PDFを読む ----------
+    // 注釈の種類ごとの役割
+    //   印（対象の文字）   : Highlight / Underline / Squiggly / Square / Circle
+    //   置換・削除・挿入   : StrikeOut / Caret
+    //   引き出し線         : Line / PolyLine（印・手書き・指示文をつなぐ）
+    //   指示文             : FreeText の文字、またはページに直接書き込まれた文字（引き出し線の先）
+    //   手書き             : Ink
+    var AK_TOUCH = 10;     // 線の端が注釈に「ふれている」とみなす距離（pt）
+    var AK_LABEL = 28;     // 線の端から指示文を探す距離（pt）
+    var AK_MARKS = { Highlight: 1, Underline: 1, Squiggly: 1, Square: 1, Circle: 1 };
+    var AK_LEADERS = { Line: 1, PolyLine: 1 };
+
+    function akStr(v) { return v === undefined || v === null ? "" : String(v); }
+
+    function akPtRectDist(pt, r) {
+        var dx = Math.max(r[0] - pt[0], 0, pt[0] - r[2]);
+        var dy = Math.max(r[1] - pt[1], 0, pt[1] - r[3]);
+        return Math.sqrt(dx * dx + dy * dy);
+    }
+
+    function akBoxRect(b) { return [b.x0, b.y0, b.x1, b.y1]; }
+
+    function akEnds(a) {
+        try {
+            if (a.type === "Line" && a.points && a.points.length >= 2) { return [a.points[0], a.points[1]]; }
+            var v = a.vertices;
+            if (v && v.length >= 2) { return [v[0], v[v.length - 1]]; }
+        } catch (e) {}
+        var r = akNormRect(a.rect);
+        return [[r[0], r[1]], [r[2], r[3]]];
+    }
+
+    function akCharsInRect(chars, page, rect) {
+        var r = akNormRect(rect), first = -1, last = -1;
+        for (var i = 0; i < chars.length; i++) {
+            var c = chars[i];
+            if (c.p !== page) { continue; }
+            var cx = (c.x0 + c.x1) / 2, cy = (c.y0 + c.y1) / 2;
+            if (cx >= r[0] && cx <= r[2] && cy >= r[1] && cy <= r[3]) {
+                if (first < 0) { first = i; }
+                last = i;
+            }
+        }
+        return first < 0 ? null : [first, last];
+    }
+
+    function akNearestChar(chars, page, pt, maxD) {
+        var best = -1, bestD = maxD;
+        for (var i = 0; i < chars.length; i++) {
+            var c = chars[i];
+            if (c.p !== page) { continue; }
+            var d = akPtRectDist(pt, [c.x0, c.y0, c.x1, c.y1]);
+            if (d < bestD) { bestD = d; best = i; }
+        }
+        return best;
+    }
+
+    function akReadProof(doc) {
+        var words = akReadWords(doc, true);
         doc.syncAnnotScan();
         var all = doc.getAnnots() || [];
-        var annots = [], byName = {}, i, a;
+        var A = [], byName = {}, i, j, k, a;
         for (i = 0; i < all.length; i++) {
-            a = all[i];
-            if (a.type === "Popup") { continue; }
-            annots.push(a);
-            if (a.name) { byName[a.name] = a; }
+            if (all[i].type === "Popup") { continue; }
+            A.push(all[i]);
+            if (all[i].name) { byName[all[i].name] = all[i]; }
         }
-        var used = {};
-        var list = [];
-        var replies = {};
+        var n = A.length;
+        var rects = [];
+        for (i = 0; i < n; i++) { rects.push(akNormRect(A[i].rect)); }
 
-        function str(v) { return v === undefined || v === null ? "" : String(v); }
+        // 返信（コメントへの返事）
+        var isReply = [], replies = {};
+        for (i = 0; i < n; i++) {
+            a = A[i];
+            var irt = akStr(a.inReplyTo);
+            isReply[i] = !!(irt && byName[irt] && a.type === "Text" && akStr(a.intent) !== "Replace");
+            if (isReply[i]) { replies[irt] = (replies[irt] ? replies[irt] + " / " : "") + akStr(a.contents); }
+        }
+
+        // ---- 引き出し線でつながっているものをまとめる（グループ分け）
+        var parent = [];
+        for (i = 0; i < n; i++) { parent[i] = i; }
+        function find(x) { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; }
+        function union(x, y) { x = find(x); y = find(y); if (x !== y) { parent[y] = x; } }
+
+        var ends = [], free = [];
+        for (i = 0; i < n; i++) { ends[i] = AK_LEADERS[A[i].type] ? akEnds(A[i]) : null; }
+        for (i = 0; i < n; i++) {
+            if (!ends[i]) { continue; }
+            free[i] = [];
+            for (var e = 0; e < 2; e++) {
+                var pt = ends[i][e], touched = false;
+                for (j = 0; j < n; j++) {
+                    if (j === i || A[j].page !== A[i].page || isReply[j]) { continue; }
+                    if (ends[j]) {
+                        for (k = 0; k < 2; k++) {
+                            var q = ends[j][k];
+                            if (Math.abs(q[0] - pt[0]) <= AK_TOUCH && Math.abs(q[1] - pt[1]) <= AK_TOUCH) { union(i, j); touched = true; }
+                        }
+                    } else if (A[j].type !== "Text" && akPtRectDist(pt, rects[j]) <= AK_TOUCH) {
+                        union(i, j); touched = true;
+                    }
+                }
+                if (!touched) { free[i].push(pt); }
+            }
+        }
+        // 手書きが印に重なっていれば同じグループ
+        for (i = 0; i < n; i++) {
+            if (A[i].type !== "Ink") { continue; }
+            for (j = 0; j < n; j++) {
+                if (AK_MARKS[A[j].type] && A[j].page === A[i].page && akRectDist(rects[i], rects[j]) <= AK_TOUCH) { union(i, j); }
+            }
+        }
+
+        // ---- 線の先にある指示文（ページに書き込まれた文字）を探す
+        var pageExt = {};
+        for (i = 0; i < words.length; i++) {
+            var w0 = words[i], pe = pageExt[w0.p];
+            if (!pe) { pe = pageExt[w0.p] = { x0: 1e9, x1: -1e9 }; }
+            if (w0.b.x0 < pe.x0) { pe.x0 = w0.b.x0; }
+            if (w0.b.x1 > pe.x1) { pe.x1 = w0.b.x1; }
+        }
+        function nearestWord(page, pt) {
+            var best = -1, bestD = AK_LABEL;
+            for (var wi = 0; wi < words.length; wi++) {
+                var w = words[wi];
+                if (w.p !== page) { continue; }
+                var d = akPtRectDist(pt, akBoxRect(w.b));
+                if (d < bestD) { bestD = d; best = wi; }
+            }
+            return best;
+        }
+        function insideMark(wi) {
+            var w = words[wi];
+            for (var m = 0; m < n; m++) {
+                if (AK_MARKS[A[m].type] && A[m].page === w.p && akRectDist(akBoxRect(w.b), rects[m]) <= 1) { return true; }
+            }
+            return false;
+        }
+        function sideDist(wi) {
+            var w = words[wi], pe = pageExt[w.p];
+            return Math.min(w.b.x0 - pe.x0, pe.x1 - w.b.x1);
+        }
+        // 本文の段落から離れて、ぽつんと置かれた行か（書き込まれた指示文らしさ）
+        function isolated(wi) {
+            var w = words[wi], h = w.b.y1 - w.b.y0;
+            for (var x = 0; x < words.length; x++) {
+                var v = words[x];
+                if (x === wi || v.p !== w.p) { continue; }
+                var xov = Math.min(v.b.x1, w.b.x1) - Math.max(v.b.x0, w.b.x0);
+                if (xov < 0.5 * Math.min(v.b.x1 - v.b.x0, w.b.x1 - w.b.x0)) { continue; }
+                var gap = Math.max(v.b.y0 - w.b.y1, w.b.y0 - v.b.y1);
+                if (gap >= 0 && gap < 0.8 * h) { return false; }
+            }
+            return true;
+        }
+        var skip = {}, labelOf = {}, pointersOf = {};
+        function takeRow(wi) {
+            var w = words[wi], h = w.b.y1 - w.b.y0, row = [wi], changed = true;
+            var minX = w.b.x0, maxX = w.b.x1;
+            while (changed) {
+                changed = false;
+                for (var x = 0; x < words.length; x++) {
+                    var v = words[x];
+                    if (v.p !== w.p || skip[x] || row.indexOf(x) >= 0) { continue; }
+                    var ov = Math.min(v.b.y1, w.b.y1) - Math.max(v.b.y0, w.b.y0);
+                    if (ov < 0.5 * Math.min(h, v.b.y1 - v.b.y0)) { continue; }
+                    if (v.b.x0 <= maxX + 1.2 * h && v.b.x1 >= minX - 1.2 * h) {
+                        row.push(x); changed = true;
+                        if (v.b.x0 < minX) { minX = v.b.x0; }
+                        if (v.b.x1 > maxX) { maxX = v.b.x1; }
+                    }
+                }
+            }
+            row.sort(function (p, q) { return words[p].b.x0 - words[q].b.x0; });
+            var t = "";
+            for (var r = 0; r < row.length; r++) { skip[row[r]] = true; t += words[row[r]].raw; }
+            return t;
+        }
+        var order = [];
+        for (i = 0; i < n; i++) { if (ends[i] && free[i].length === 1) { order.push(i); } }
+        for (i = 0; i < n; i++) { if (ends[i] && free[i].length === 2) { order.push(i); } }
+        for (var oi = 0; oi < order.length; oi++) {
+            i = order[oi];
+            var root = find(i);
+            var cand = [];
+            for (k = 0; k < free[i].length; k++) {
+                var wi2 = nearestWord(A[i].page, free[i][k]);
+                cand.push({ pt: free[i][k], w: (wi2 >= 0 && !insideMark(wi2)) ? wi2 : -1 });
+            }
+            // どちらの端が指示文か：線の片方が注釈にふれていれば、もう片方が指示文。
+            // 両端とも空いていれば、ぽつんと置かれた行（またはすでに読んだ指示文）の側を指示文とする
+            var isLab = [];
+            for (k = 0; k < cand.length; k++) {
+                var cw = cand[k].w;
+                isLab[k] = cw >= 0 && (cand.length === 1 || skip[cw] || isolated(cw));
+            }
+            if (cand.length === 2 && !isLab[0] && !isLab[1] && cand[0].w >= 0 && cand[1].w >= 0) {
+                isLab[sideDist(cand[0].w) <= sideDist(cand[1].w) ? 0 : 1] = true;
+            }
+            var hasNew = false;
+            for (k = 0; k < cand.length; k++) { if (isLab[k] && !skip[cand[k].w]) { hasNew = true; } }
+            for (k = 0; k < cand.length; k++) {
+                if (isLab[k]) {
+                    if (!labelOf[root]) { labelOf[root] = []; }
+                    if (skip[cand[k].w] && hasNew) { continue; }   // 別の指示文につながっている線
+                    if (skip[cand[k].w]) {
+                        // すでに別の線で読んだ指示文
+                        for (var r0 in labelOf) {
+                            if (labelOf[r0].wordSet && labelOf[r0].wordSet[cand[k].w]) {
+                                for (var t0 = 0; t0 < labelOf[r0].length; t0++) {
+                                    if (labelOf[root].join("\u0001").indexOf(labelOf[r0][t0]) < 0) { labelOf[root].push(labelOf[r0][t0]); }
+                                }
+                            }
+                        }
+                    } else {
+                        var before = {};
+                        for (var s0 in skip) { before[s0] = true; }
+                        var txt = takeRow(cand[k].w);
+                        labelOf[root].push(txt);
+                        if (!labelOf[root].wordSet) { labelOf[root].wordSet = {}; }
+                        for (var s1 in skip) { if (!before[s1]) { labelOf[root].wordSet[s1] = true; } }
+                    }
+                } else {
+                    if (!pointersOf[root]) { pointersOf[root] = []; }
+                    pointersOf[root].push({ page: A[i].page, pt: cand[k].pt });
+                }
+            }
+        }
+
+        // ---- 本文の文字（指示文を除く）
+        var chars = akBuildChars(words, skip);
+        var list = [];
         function ctxL(pos) { return akJoin(chars, pos - AK_CTX, pos - 1); }
         function ctxR(pos) { return akJoin(chars, pos, pos + AK_CTX - 1); }
-
-        function addRange(kind, a1, range, N, memo, author) {
+        function groupMemo(idx) {
+            var root = find(idx), parts = [], m;
+            var labs = labelOf[root] || [];
+            for (m = 0; m < labs.length; m++) { parts.push("指示「" + labs[m] + "」"); }
+            for (m = 0; m < n; m++) {
+                if (find(m) !== root) { continue; }
+                if (A[m].type === "FreeText" && akStr(A[m].contents)) { parts.push("指示「" + akStr(A[m].contents) + "」"); }
+            }
+            for (m = 0; m < n; m++) {
+                if (find(m) === root && A[m].type === "Ink") { parts.push("（手書きあり）"); break; }
+            }
+            return parts.join(" ");
+        }
+        function joinMemo() {
+            var r = [];
+            for (var m = 0; m < arguments.length; m++) { if (arguments[m]) { r.push(arguments[m]); } }
+            return r.join(" / ");
+        }
+        function addRange(kind, a1, range, N, memo) {
             var ins = { kind: kind, page: a1.page + 1, O: "", N: N || "", L: "", R: "", memo: memo || "",
-                        author: author || "", s: -1, e: -1, y: 0 };
+                        author: akStr(a1.author), s: -1, e: -1 };
             if (range) {
                 ins.O = akJoin(chars, range[0], range[1]);
                 ins.L = ctxL(range[0]);
@@ -176,74 +460,101 @@
             list.push(ins);
             return ins;
         }
-
-        // 返信（コメントへの返事）は、元の赤字のメモとしてまとめる
-        for (i = 0; i < annots.length; i++) {
-            a = annots[i];
-            var irt = str(a.inReplyTo);
-            if (irt && byName[irt] && a.type === "Text" && str(a.intent) !== "Replace") {
-                replies[irt] = (replies[irt] ? replies[irt] + " / " : "") + str(a.contents);
-                used[a.name] = true;
-            }
-        }
+        var used = [];
+        var groupDone = {};
 
         // 置換（取り消し線＋キャレットの組）
-        for (i = 0; i < annots.length; i++) {
-            var c = annots[i];
-            if (c.type !== "Caret" || used[c.name]) { continue; }
-            var s = null, j;
-            for (j = 0; j < annots.length; j++) {
-                var x = annots[j];
-                if (x.type !== "StrikeOut" || used[x.name] || x.page !== c.page) { continue; }
-                if (str(x.inReplyTo) === c.name || str(c.inReplyTo) === x.name) { s = x; break; }
+        for (i = 0; i < n; i++) {
+            var c = A[i];
+            if (c.type !== "Caret" || used[i]) { continue; }
+            var si = -1;
+            for (j = 0; j < n; j++) {
+                var x2 = A[j];
+                if (x2.type !== "StrikeOut" || used[j] || x2.page !== c.page) { continue; }
+                if (akStr(x2.inReplyTo) === akStr(c.name) || akStr(c.inReplyTo) === akStr(x2.name)) { si = j; break; }
             }
-            if (!s && str(c.intent) === "Replace") {
+            if (si < 0 && akStr(c.intent) === "Replace") {
                 var bestD = 30;
-                for (j = 0; j < annots.length; j++) {
-                    var y = annots[j];
-                    if (y.type !== "StrikeOut" || used[y.name] || y.page !== c.page) { continue; }
-                    var dd = akRectDist(akNormRect(c.rect), akNormRect(y.rect));
-                    if (dd < bestD) { bestD = dd; s = y; }
+                for (j = 0; j < n; j++) {
+                    if (A[j].type !== "StrikeOut" || used[j] || A[j].page !== c.page) { continue; }
+                    var dd = akRectDist(rects[i], rects[j]);
+                    if (dd < bestD) { bestD = dd; si = j; }
                 }
             }
-            if (!s) { continue; }
-            used[c.name] = true; used[s.name] = true;
+            if (si < 0) { continue; }
+            var s = A[si];
+            used[i] = true; used[si] = true;
             var range = akCharsInQuads(chars, s.page, s.quads || []);
             var O = range ? akJoin(chars, range[0], range[1]) : "";
-            var N = str(c.contents);
-            var sc = str(s.contents);
+            var N = akStr(c.contents), sc = akStr(s.contents);
             if (N === "" && sc !== "" && akNorm(sc) !== O) { N = sc; }
-            var memo = replies[c.name] || replies[s.name] || "";
-            addRange("replace", s, range, N, memo, str(c.author || s.author));
+            addRange("replace", s, range, N, joinMemo(replies[c.name] || replies[s.name], groupMemo(si)));
+            groupDone[find(si)] = true; groupDone[find(i)] = true;
         }
 
-        for (i = 0; i < annots.length; i++) {
-            a = annots[i];
-            if (used[a.name]) { continue; }
-            var t = a.type, cont = str(a.contents), memo2 = replies[a.name] || "";
+        for (i = 0; i < n; i++) {
+            a = A[i];
+            if (used[i] || isReply[i] || AK_LEADERS[a.type]) { continue; }
+            var t = a.type, cont = akStr(a.contents), rep = replies[a.name] || "", gm = groupMemo(i);
             if (t === "StrikeOut") {
-                var r = akCharsInQuads(chars, a.page, a.quads || []);
-                var O2 = r ? akJoin(chars, r[0], r[1]) : "";
+                used[i] = true; groupDone[find(i)] = true;
+                var r1 = akCharsInQuads(chars, a.page, a.quads || []);
+                var O2 = r1 ? akJoin(chars, r1[0], r1[1]) : "";
                 if (cont !== "" && akNorm(cont) !== O2 && !akIsDeleteWord(cont)) {
-                    addRange("replace", a, r, cont, "取り消し線のメモ欄の文字を「入れる文字」として判定" + (memo2 ? " / " + memo2 : ""), str(a.author));
+                    addRange("replace", a, r1, cont, joinMemo("取り消し線のメモ欄の文字を「入れる文字」として判定", rep, gm));
                 } else {
-                    addRange("delete", a, r, "", memo2, str(a.author));
+                    addRange("delete", a, r1, "", joinMemo(rep, gm));
                 }
             } else if (t === "Caret") {
-                var pos = akCaretPos(chars, a.page, akNormRect(a.rect));
-                var ins = { kind: "insert", page: a.page + 1, O: "", N: cont, L: "", R: "", memo: memo2,
-                            author: str(a.author), s: pos, e: pos - 1 };
+                used[i] = true; groupDone[find(i)] = true;
+                var pos = akCaretPos(chars, a.page, rects[i]);
+                var ins = { kind: "insert", page: a.page + 1, O: "", N: cont, L: "", R: "", memo: joinMemo(rep, gm),
+                            author: akStr(a.author), s: pos, e: pos - 1 };
                 if (pos >= 0) { ins.L = ctxL(pos); ins.R = ctxR(pos); }
                 list.push(ins);
-            } else if (t === "Highlight" || t === "Underline" || t === "Squiggly") {
-                var r3 = akCharsInQuads(chars, a.page, a.quads || []);
-                addRange("comment", a, r3, "", cont + (memo2 ? " / " + memo2 : ""), str(a.author));
-            } else {
-                var oth = { kind: "other", page: a.page + 1, O: "", N: "", L: "", R: "",
-                            memo: (t === "Ink" ? "（手書き）" : "") + cont + (memo2 ? " / " + memo2 : ""),
-                            author: str(a.author), s: -1, e: -1 };
-                list.push(oth);
+            } else if (AK_MARKS[t]) {
+                used[i] = true; groupDone[find(i)] = true;
+                var r3 = (t === "Square" || t === "Circle") ? akCharsInRect(chars, a.page, a.rect)
+                                                            : akCharsInQuads(chars, a.page, a.quads || []);
+                var cm = addRange("comment", a, r3, "", joinMemo(cont, rep, gm));
+                if (!r3) {
+                    // 文字のない所（アキなど）への印：その位置の前後の文字を手がかりにする
+                    var p3 = akCaretPos(chars, a.page, rects[i]);
+                    if (p3 >= 0) { cm.L = ctxL(p3); cm.R = ctxR(p3); cm.s = p3; cm.e = p3 - 1; cm.space = true; }
+                }
             }
+        }
+
+        // 印のないグループ（指示文・手書き・ノートだけ）
+        var seen = {};
+        for (i = 0; i < n; i++) {
+            if (used[i] || isReply[i]) { continue; }
+            var root2 = find(i);
+            if (groupDone[root2] || seen[root2]) { continue; }
+            var memo = [], page = -1, hasInk = false, hasAny = false;
+            for (j = 0; j < n; j++) {
+                if (find(j) !== root2 || isReply[j]) { continue; }
+                if (page < 0 || !AK_LEADERS[A[j].type]) { if (page < 0 || A[j].page < page) { page = A[j].page; } }
+                if (A[j].type === "Ink") { hasInk = true; hasAny = true; }
+                else if (!AK_LEADERS[A[j].type]) {
+                    hasAny = true;
+                    if (akStr(A[j].contents)) { memo.push((A[j].type === "FreeText" ? "指示「" : "メモ「") + akStr(A[j].contents) + "」"); }
+                    if (replies[A[j].name]) { memo.push(replies[A[j].name]); }
+                }
+            }
+            var labs2 = labelOf[root2] || [];
+            for (j = 0; j < labs2.length; j++) { memo.unshift("指示「" + labs2[j] + "」"); hasAny = true; }
+            if (hasInk) { memo.push("（手書き）"); }
+            seen[root2] = true;
+            if (!hasAny) { continue; }   // 線だけのものは出さない
+            var oth = { kind: "other", page: page + 1, O: "", N: "", L: "", R: "", memo: memo.join(" "),
+                        author: akStr(A[i].author), s: -1, e: -1 };
+            var ptrs = pointersOf[root2] || [];
+            for (j = 0; j < ptrs.length && oth.s < 0; j++) {
+                var ci = akNearestChar(chars, ptrs[j].page, ptrs[j].pt, 15);
+                if (ci >= 0) { oth.s = ci; oth.e = ci; oth.L = ctxL(ci); oth.R = ctxR(ci); oth.page = ptrs[j].page + 1; }
+            }
+            list.push(oth);
         }
 
         // ページ順・位置順に並べる
@@ -254,7 +565,7 @@
             return (ps - qs) || (p.seq - q.seq);
         });
         for (i = 0; i < list.length; i++) { list[i].no = i + 1; }
-        return list;
+        return { chars: chars, list: list, words: words };
     }
 
     // ---------- HTML（日本語は文字参照にして文字化けを防ぐ） ----------
@@ -280,11 +591,11 @@
         '.big{font-size:22px;font-weight:800;padding:12px 16px;border-radius:6px;margin-bottom:12px}.big.ok{background:#e8f4ec;color:#2f7d4f}.big.ng{background:#fbe9e7;color:#b42318}' +
         '.howto{font-size:12.5px;background:#f9fafb;border:1px solid #e5e7eb;border-radius:6px;padding:8px 12px;margin-bottom:12px}' +
         'table{width:100%;border-collapse:collapse}th{background:#1e3a5f;color:#fff;font-weight:600;font-size:12.5px;text-align:left;padding:6px 8px}' +
-        'td{border-bottom:1px solid #e5e7eb;padding:7px 8px;vertical-align:top}td.no{width:32px;color:#6b7280;font-size:12px}td.pg{width:44px;font-weight:700}' +
+        'td{border-bottom:1px solid #e5e7eb;padding:7px 8px;vertical-align:top}.k{white-space:nowrap}td.no{width:32px;color:#6b7280;font-size:12px}td.pg{width:44px;font-weight:700}' +
         'td.st{width:96px;font-weight:800;white-space:nowrap}.st-ok{color:#2f7d4f}.st-ng{color:#b42318}.st-chk{color:#a15c00}' +
         'tr.ng td{background:#fff5f4}tr.chk td{background:#fffaf0}' +
         '.k{display:inline-block;font-size:11.5px;font-weight:700;border-radius:3px;padding:0 6px;color:#fff;background:#1e3a5f}' +
-        '.note{font-size:12px;color:#5b6472}.ctx{color:#6b7280}' +
+        '.note{font-size:12px;color:#5b6472}.ctx{color:#6b7280}td.af{width:150px;word-break:break-all}' +
         'del{background:#fde2e0;color:#b42318;text-decoration:line-through;text-decoration-thickness:2px}' +
         'ins{background:#dcebfb;color:#0b4f96;text-decoration:none;font-weight:700;border-bottom:2px solid #1d6fb8}' +
         '.empty{padding:16px;text-align:center;color:#2f7d4f;font-weight:700;background:#e8f4ec;border-radius:6px}' +
@@ -312,6 +623,12 @@
         return h || '<span class="note">（文字の指定なし）</span>';
     }
 
+    function akAfterCell(t, a) {
+        if (t === null || t === undefined) { return '<span class="note">（場所が見つからない）</span>'; }
+        if (t === "") { return '<span class="note">' + (a && !a.O && !a.N ? '（間に文字なし）' : '（消えた）') + '</span>'; }
+        return '<b>' + akEsc(t.length > 60 ? t.substr(0, 60) + "…" : t) + '</b>';
+    }
+
     function akInstrTable(list) {
         if (!list.length) { return '<div class="empty">赤字（注釈）はありません</div>'; }
         var rows = [];
@@ -319,9 +636,10 @@
             var a = list[i], j = a.judge;
             rows.push('<tr class="' + j.st + '"><td class="no">' + a.no + '</td><td class="pg">' + a.page + '</td>' +
                 '<td><span class="k">' + akEsc(AK_KIND[a.kind] || a.kind) + '</span></td><td>' + akInstrCell(a) + '</td>' +
+                '<td class="af">' + akAfterCell(j.after, a) + '</td>' +
                 '<td class="st st-' + j.st + '">' + AK_ST[j.st] + (j.note ? '<div class="note">' + akEsc(j.note) + '</div>' : '') + '</td></tr>');
         }
-        return '<table><thead><tr><th>No.</th><th>頁</th><th>種類</th><th>赤字の内容（<del>消す</del> <ins>入れる</ins>）</th><th>判定</th></tr></thead><tbody>' +
+        return '<table><thead><tr><th>No.</th><th>頁</th><th>種類</th><th>赤字の内容（<del>消す</del> <ins>入れる</ins>）</th><th>修正後</th><th>判定</th></tr></thead><tbody>' +
             rows.join("") + '</tbody></table>';
     }
 
@@ -364,8 +682,8 @@
         app.beginPriv();
         try {
             if (!doc) { akAlert("赤字の入ったPDFを開いてから実行してください。"); return; }
-            var chars = akDocChars(doc, true);
-            var list = akReadInstructions(doc, chars);
+            var rd = akReadProof(doc);
+            var chars = rd.chars, list = rd.list;
             if (!list.length) { akAlert("このPDFには赤字（注釈）がありません。\n赤字の入ったPDFを開いてから実行してください。"); return; }
 
             akAlert("次の画面で、修正後のPDF（再校PDFなど）を選んでください。", 3);
@@ -420,7 +738,9 @@
                 '<div class="card chk">△ 要確認<b>' + cnt.chk + '</b></div><div class="card chk">指示にない変更<b>' + extra.length + '</b></div></div>' +
                 '<div class="howto">・<b>× 未反映</b>：修正後のPDFに、直す前の文字が残っています。<br>' +
                 '・<b>△ 要確認</b>：手書き・コメント・指示語（トル、改行など）や、まわりも変わった箇所です。目で確認してください。<br>' +
-                '・<b>指示にない変更</b>：どの赤字の位置にも当たらない変更です。誤操作や、ノンブル・柱の変化の可能性があります。</div>' +
+                '・<b>指示にない変更</b>：どの赤字の位置にも当たらない変更です。誤操作や、ノンブル・柱の変化の可能性があります。<br>' +
+                '　※赤字PDFに直接書き込まれた指示文のうち、引き出し線でつながっていないものも「消えた文字」としてここに出ます。<br>' +
+                '・<b>修正後</b>：修正後のPDFで、赤字の場所が今どうなっているかです。上付きなどの書式は文字では分からないので、目で確認してください。</div>' +
                 '<h2>赤字ごとの判定</h2>' + akInstrTable(list) +
                 '<h2>指示にない変更（要確認）</h2>' +
                 (extra.length ? '<table><thead><tr><th>No.</th><th>頁</th><th>内容（<del>消えた</del> <ins>増えた</ins>）　※頁は赤字PDFのページ</th></tr></thead><tbody>' +
@@ -513,8 +833,8 @@
         app.beginPriv();
         try {
             if (!doc) { akAlert("赤字の入ったPDFを開いてから実行してください。"); return; }
-            var chars = akDocChars(doc, true);
-            var list = akReadInstructions(doc, chars);
+            var rd = akReadProof(doc);
+            var list = rd.list;
             if (!list.length) { akAlert("このPDFには赤字（注釈）がありません。"); return; }
             var cnt = {}, i;
             for (i = 0; i < list.length; i++) { cnt[list[i].kind] = (cnt[list[i].kind] || 0) + 1; }

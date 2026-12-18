@@ -270,11 +270,14 @@
             var a = list[i], j = a.judge;
             rows.push('<tr class="ak-' + j.st + '"><td class="no">' + a.no + '</td><td class="pg">' + a.page + '</td>' +
                 '<td><span class="t t-修正">' + esc(AK_KIND[a.kind] || a.kind) + '</span></td><td class="tx">' + akajiCell(a) + '</td>' +
+                '<td class="af">' + (j.after === null || j.after === undefined ? '<span class="note">（場所が見つからない）</span>' :
+                    j.after === "" ? '<span class="note">' + (!a.O && !a.N ? '（間に文字なし）' : '（消えた）') + '</span>' :
+                    '<b>' + vis(j.after.length > 60 ? j.after.substr(0, 60) + "…" : j.after) + '</b>') + '</td>' +
                 '<td class="ast st-' + j.st + '">' + AK_ST[j.st] + (j.note ? '<div class="note">' + esc(j.note) + '</div>' : '') + '</td></tr>');
         }
         return '<h2>赤字の反映状況</h2><div class="meta">赤字リスト：' + esc(ak.file.name) + '（元のPDF：' + esc(ak.parsed.docName) +
             '）　※頁は赤字PDFのページ</div>' +
-            '<table><thead><tr><th>No.</th><th>頁</th><th>種類</th><th>赤字の内容（<del style="color:#fff;background:none">消す</del> → 入れる）</th><th>判定</th></tr></thead><tbody>' +
+            '<table><thead><tr><th>No.</th><th>頁</th><th>種類</th><th>赤字の内容（<del style="color:#fff;background:none">消す</del> → 入れる）</th><th>修正後</th><th>判定</th></tr></thead><tbody>' +
             rows.join("") + '</tbody></table><h2>変更箇所の一覧</h2>';
     }
 
@@ -332,7 +335,7 @@
             'td.no{width:32px;color:#6b7280;font-size:12px}' +
             'td.pg{width:46px;font-weight:700;white-space:nowrap}' +
             'td.ty{width:120px}' +
-            '.t{display:inline-block;font-size:11.5px;font-weight:700;border-radius:3px;padding:0 6px;color:#fff}' +
+            '.t{white-space:nowrap;display:inline-block;font-size:11.5px;font-weight:700;border-radius:3px;padding:0 6px;color:#fff}' +
             '.t-修正{background:#1e3a5f}.t-追加{background:#1d6fb8}.t-削除{background:#b42318}' +
             '.tag{display:inline-block;font-size:11px;border:1px solid #cbd2da;border-radius:3px;padding:0 5px;margin-left:4px;color:#5b6472}' +
             '.w{color:#a15c00;font-size:11.5px;font-weight:700;margin-top:3px}' +
@@ -349,6 +352,7 @@
             '.ak-y{background:#e8f4ec;color:#2f7d4f}.ak-n{background:#fbe9e7;color:#b42318}' +
             'td.ast{width:110px;font-weight:800;white-space:nowrap}.st-ok{color:#2f7d4f}.st-ng{color:#b42318}.st-chk{color:#a15c00}' +
             'tr.ak-ng td{background:#fff5f4}tr.ak-chk td{background:#fffaf0}.note{font-size:12px;color:#5b6472;font-weight:400}.ctx{color:#6b7280}' +
+            'td.af{width:150px;word-break:break-all}' +
             '.empty{padding:30px;text-align:center;color:#2f7d4f;font-weight:700;background:#e8f4ec;border-radius:6px}' +
             '@media print{.bar,.howto{display:none}th{position:static}body{padding:0}}' +
             '</style></head><body>' +

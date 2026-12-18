@@ -11,7 +11,7 @@
     // ================================================================
 
     var AK_CTX = 6;
-    var AK_KIND = { replace: "置換", insert: "挿入", "delete": "削除", comment: "コメント", other: "メモ・手書き" };
+    var AK_KIND = { replace: "置換", insert: "挿入", "delete": "削除", comment: "印＋指示", other: "指示・メモ" };
 
     // 照合用に文字をそろえる（全角英数→半角、空白・改行・制御文字を除く）
     // ※1文字 → 0か1文字 の変換だけにしてある（位置がずれないように）
@@ -44,12 +44,63 @@
         return false;
     }
 
-    // 判定：{ st: "ok" | "ng" | "chk", note }
+    // 修正後の版で、赤字の場所が今どうなっているか（前後の文字の間を取り出す）
+    //   戻り値：文字列（"" は消えた）／ null は場所が見つからない
+    function akAfterText(ins, T) {
+        var O = akNorm(ins.O || ""), N = akNorm(ins.N || ""), L = akNorm(ins.L || ""), R = akNorm(ins.R || "");
+        var room = Math.max(O.length, N.length) + 40;
+        function between(l, r) {
+            if (l === "" || r === "") { return null; }
+            var from = 0, guard = 0;
+            while (guard++ < 200) {
+                var i = T.indexOf(l, from);
+                if (i < 0) { return null; }
+                var j = T.indexOf(r, i + l.length);
+                if (j >= 0 && j - (i + l.length) <= room) { return T.substring(i + l.length, j); }
+                from = i + 1;
+            }
+            return null;
+        }
+        var r1 = between(L, R);
+        if (r1 !== null) { return r1; }
+        return between(L.substr(Math.max(0, L.length - 3)), R.substr(0, 3));
+    }
+
+    function akIsQuestion(s) { return /[?\uFF1F]/.test(String(s)); }
+
+    // 判定：{ st: "ok" | "ng" | "chk", note, after }
     //   T：新しい版の文字（akNorm 済み）
     function akJudge(ins, T) {
+        var res = akJudgeMain(ins, T);
+        res.after = (ins.L || ins.R) ? akAfterText(ins, T) : null;
+        return res;
+    }
+
+    function akJudgeMain(ins, T) {
         var k = ins.kind;
-        if (k === "comment" || k === "other") { return { st: "chk", note: "コメント・手書きは目視で確認" }; }
         var O = akNorm(ins.O || ""), N = akNorm(ins.N || ""), L = akNorm(ins.L || ""), R = akNorm(ins.R || "");
+        var L3 = L.substr(Math.max(0, L.length - 3)), R3 = R.substr(0, 3);
+        function found(p) { return p !== "" && T.indexOf(p) >= 0; }
+
+        // 印（ハイライト・囲みなど）＋指示文：文字が変わったかどうかで判定
+        if (k === "comment") {
+            if (O === "") {
+                if (L || R) { return { st: "chk", note: "文字のない所（アキなど）への指示：目で確認" }; }
+                return { st: "chk", note: "対象の文字が読み取れない" };
+            }
+            // 同じ文が2回ある（重複）こともあるので、前後の文字は短くしない
+            var same = found(L + O + R);
+            var q = akIsQuestion(ins.memo || "");
+            if (same) {
+                if (q) { return { st: "chk", note: "質問：変化なし（回答を確認）" }; }
+                if (!ins.memo) { return { st: "chk", note: "指示なし・変化なし" }; }
+                return { st: "ng", note: "変化なし（未反映の可能性）" };
+            }
+            return { st: "chk", note: q ? "質問：変化あり（内容を確認）" : "変化あり（指示どおりか目で確認）" };
+        }
+        if (k === "other") {
+            return { st: "chk", note: akIsQuestion(ins.memo || "") ? "質問：回答を確認" : "指示文・手書きは目で確認" };
+        }
         if ((k === "replace" || k === "insert") && N === "") { return { st: "chk", note: "入れる文字が空" }; }
         if ((k === "replace" || k === "insert") && akHasWord(ins.N)) { return { st: "chk", note: "指示語のため目視で確認" }; }
         if ((k === "replace" || k === "delete") && O === "") { return { st: "chk", note: "消す文字が読み取れない" }; }
@@ -60,13 +111,13 @@
             if (k === "replace") { good = l + N + r; bad = l + O + r; }
             else if (k === "insert") { good = l + N + r; bad = l + r; }
             else { good = l + r; bad = l + O + r; }
-            if (good !== "" && T.indexOf(good) >= 0) { return { st: "ok", note: note }; }
-            if (bad !== "" && T.indexOf(bad) >= 0) { return { st: "ng", note: note }; }
+            if (found(good)) { return { st: "ok", note: note }; }
+            if (found(bad)) { return { st: "ng", note: note }; }
             return null;
         }
         var r1 = test(L, R, "");
         if (r1) { return r1; }
-        var r2 = test(L.substr(Math.max(0, L.length - 3)), R.substr(0, 3), "前後3文字で判定");
+        var r2 = test(L3, R3, "前後3文字で判定");
         if (r2) { return r2; }
         return { st: "chk", note: "まわりの文字も変わっているため目視で確認" };
     }

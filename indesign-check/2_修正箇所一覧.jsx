@@ -424,7 +424,7 @@
     // ================================================================
 
     var AK_CTX = 6;
-    var AK_KIND = { replace: "置換", insert: "挿入", "delete": "削除", comment: "コメント", other: "メモ・手書き" };
+    var AK_KIND = { replace: "置換", insert: "挿入", "delete": "削除", comment: "印＋指示", other: "指示・メモ" };
 
     // 照合用に文字をそろえる（全角英数→半角、空白・改行・制御文字を除く）
     // ※1文字 → 0か1文字 の変換だけにしてある（位置がずれないように）
@@ -457,12 +457,63 @@
         return false;
     }
 
-    // 判定：{ st: "ok" | "ng" | "chk", note }
+    // 修正後の版で、赤字の場所が今どうなっているか（前後の文字の間を取り出す）
+    //   戻り値：文字列（"" は消えた）／ null は場所が見つからない
+    function akAfterText(ins, T) {
+        var O = akNorm(ins.O || ""), N = akNorm(ins.N || ""), L = akNorm(ins.L || ""), R = akNorm(ins.R || "");
+        var room = Math.max(O.length, N.length) + 40;
+        function between(l, r) {
+            if (l === "" || r === "") { return null; }
+            var from = 0, guard = 0;
+            while (guard++ < 200) {
+                var i = T.indexOf(l, from);
+                if (i < 0) { return null; }
+                var j = T.indexOf(r, i + l.length);
+                if (j >= 0 && j - (i + l.length) <= room) { return T.substring(i + l.length, j); }
+                from = i + 1;
+            }
+            return null;
+        }
+        var r1 = between(L, R);
+        if (r1 !== null) { return r1; }
+        return between(L.substr(Math.max(0, L.length - 3)), R.substr(0, 3));
+    }
+
+    function akIsQuestion(s) { return /[?\uFF1F]/.test(String(s)); }
+
+    // 判定：{ st: "ok" | "ng" | "chk", note, after }
     //   T：新しい版の文字（akNorm 済み）
     function akJudge(ins, T) {
+        var res = akJudgeMain(ins, T);
+        res.after = (ins.L || ins.R) ? akAfterText(ins, T) : null;
+        return res;
+    }
+
+    function akJudgeMain(ins, T) {
         var k = ins.kind;
-        if (k === "comment" || k === "other") { return { st: "chk", note: "コメント・手書きは目視で確認" }; }
         var O = akNorm(ins.O || ""), N = akNorm(ins.N || ""), L = akNorm(ins.L || ""), R = akNorm(ins.R || "");
+        var L3 = L.substr(Math.max(0, L.length - 3)), R3 = R.substr(0, 3);
+        function found(p) { return p !== "" && T.indexOf(p) >= 0; }
+
+        // 印（ハイライト・囲みなど）＋指示文：文字が変わったかどうかで判定
+        if (k === "comment") {
+            if (O === "") {
+                if (L || R) { return { st: "chk", note: "文字のない所（アキなど）への指示：目で確認" }; }
+                return { st: "chk", note: "対象の文字が読み取れない" };
+            }
+            // 同じ文が2回ある（重複）こともあるので、前後の文字は短くしない
+            var same = found(L + O + R);
+            var q = akIsQuestion(ins.memo || "");
+            if (same) {
+                if (q) { return { st: "chk", note: "質問：変化なし（回答を確認）" }; }
+                if (!ins.memo) { return { st: "chk", note: "指示なし・変化なし" }; }
+                return { st: "ng", note: "変化なし（未反映の可能性）" };
+            }
+            return { st: "chk", note: q ? "質問：変化あり（内容を確認）" : "変化あり（指示どおりか目で確認）" };
+        }
+        if (k === "other") {
+            return { st: "chk", note: akIsQuestion(ins.memo || "") ? "質問：回答を確認" : "指示文・手書きは目で確認" };
+        }
         if ((k === "replace" || k === "insert") && N === "") { return { st: "chk", note: "入れる文字が空" }; }
         if ((k === "replace" || k === "insert") && akHasWord(ins.N)) { return { st: "chk", note: "指示語のため目視で確認" }; }
         if ((k === "replace" || k === "delete") && O === "") { return { st: "chk", note: "消す文字が読み取れない" }; }
@@ -473,13 +524,13 @@
             if (k === "replace") { good = l + N + r; bad = l + O + r; }
             else if (k === "insert") { good = l + N + r; bad = l + r; }
             else { good = l + r; bad = l + O + r; }
-            if (good !== "" && T.indexOf(good) >= 0) { return { st: "ok", note: note }; }
-            if (bad !== "" && T.indexOf(bad) >= 0) { return { st: "ng", note: note }; }
+            if (found(good)) { return { st: "ok", note: note }; }
+            if (found(bad)) { return { st: "ng", note: note }; }
             return null;
         }
         var r1 = test(L, R, "");
         if (r1) { return r1; }
-        var r2 = test(L.substr(Math.max(0, L.length - 3)), R.substr(0, 3), "前後3文字で判定");
+        var r2 = test(L3, R3, "前後3文字で判定");
         if (r2) { return r2; }
         return { st: "chk", note: "まわりの文字も変わっているため目視で確認" };
     }
@@ -802,11 +853,14 @@
             var a = list[i], j = a.judge;
             rows.push('<tr class="ak-' + j.st + '"><td class="no">' + a.no + '</td><td class="pg">' + a.page + '</td>' +
                 '<td><span class="t t-修正">' + esc(AK_KIND[a.kind] || a.kind) + '</span></td><td class="tx">' + akajiCell(a) + '</td>' +
+                '<td class="af">' + (j.after === null || j.after === undefined ? '<span class="note">（場所が見つからない）</span>' :
+                    j.after === "" ? '<span class="note">' + (!a.O && !a.N ? '（間に文字なし）' : '（消えた）') + '</span>' :
+                    '<b>' + vis(j.after.length > 60 ? j.after.substr(0, 60) + "…" : j.after) + '</b>') + '</td>' +
                 '<td class="ast st-' + j.st + '">' + AK_ST[j.st] + (j.note ? '<div class="note">' + esc(j.note) + '</div>' : '') + '</td></tr>');
         }
         return '<h2>赤字の反映状況</h2><div class="meta">赤字リスト：' + esc(ak.file.name) + '（元のPDF：' + esc(ak.parsed.docName) +
             '）　※頁は赤字PDFのページ</div>' +
-            '<table><thead><tr><th>No.</th><th>頁</th><th>種類</th><th>赤字の内容（<del style="color:#fff;background:none">消す</del> → 入れる）</th><th>判定</th></tr></thead><tbody>' +
+            '<table><thead><tr><th>No.</th><th>頁</th><th>種類</th><th>赤字の内容（<del style="color:#fff;background:none">消す</del> → 入れる）</th><th>修正後</th><th>判定</th></tr></thead><tbody>' +
             rows.join("") + '</tbody></table><h2>変更箇所の一覧</h2>';
     }
 
@@ -864,7 +918,7 @@
             'td.no{width:32px;color:#6b7280;font-size:12px}' +
             'td.pg{width:46px;font-weight:700;white-space:nowrap}' +
             'td.ty{width:120px}' +
-            '.t{display:inline-block;font-size:11.5px;font-weight:700;border-radius:3px;padding:0 6px;color:#fff}' +
+            '.t{white-space:nowrap;display:inline-block;font-size:11.5px;font-weight:700;border-radius:3px;padding:0 6px;color:#fff}' +
             '.t-修正{background:#1e3a5f}.t-追加{background:#1d6fb8}.t-削除{background:#b42318}' +
             '.tag{display:inline-block;font-size:11px;border:1px solid #cbd2da;border-radius:3px;padding:0 5px;margin-left:4px;color:#5b6472}' +
             '.w{color:#a15c00;font-size:11.5px;font-weight:700;margin-top:3px}' +
@@ -881,6 +935,7 @@
             '.ak-y{background:#e8f4ec;color:#2f7d4f}.ak-n{background:#fbe9e7;color:#b42318}' +
             'td.ast{width:110px;font-weight:800;white-space:nowrap}.st-ok{color:#2f7d4f}.st-ng{color:#b42318}.st-chk{color:#a15c00}' +
             'tr.ak-ng td{background:#fff5f4}tr.ak-chk td{background:#fffaf0}.note{font-size:12px;color:#5b6472;font-weight:400}.ctx{color:#6b7280}' +
+            'td.af{width:150px;word-break:break-all}' +
             '.empty{padding:30px;text-align:center;color:#2f7d4f;font-weight:700;background:#e8f4ec;border-radius:6px}' +
             '@media print{.bar,.howto{display:none}th{position:static}body{padding:0}}' +
             '</style></head><body>' +
