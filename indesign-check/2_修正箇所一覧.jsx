@@ -2,6 +2,7 @@
 /*
   2_修正箇所一覧.jsx
   赤字修正（初校・再校など）のあとに実行します。変わった箇所をページ順の一覧（HTML）にして、ブラウザで開きます。
+  checkフォルダに akaji_list*.txt（Acrobatで書き出した赤字リスト）があれば、赤字との照合結果も付けます。
   ※このファイルは build.js で自動生成しています。直すときは src/ を編集してください。
 */
 
@@ -294,11 +295,11 @@
     }
 
     // ================================================================
-    //  2_修正箇所一覧：作業前と作業後で変わった箇所を一覧にする（赤字修正用）
+    //  差分計算の共通部品（src/diff_core.js）
+    //  InDesign用・Acrobat用の両方に埋め込まれます。
     // ================================================================
 
     var MAX_D = 1500;   // 差分計算の上限（超えたら大まかな表示に切り替える）
-    var CTX = 24;       // 変更箇所の前後に見せる文字数
 
     // ---------- 差分計算（Myers法） ----------
     // a, b：配列または文字列。戻り値：[['=',i,j] / ['-',i] / ['+',j] ...]（前から順）
@@ -372,25 +373,168 @@
         return res;
     }
 
-    // 段落（またはセル・脚注）単位の変更のかたまりを作る
+    // 変更のかたまりを作る
+    //   dels：消えた要素の位置（前）、ins：増えた要素の位置（後）
+    //   aPos：かたまりが始まる位置（前）、bPos：かたまりが始まる位置（後）
     function hunks(a, b) {
         var ops = diffOps(a, b);
         var res = [];
         var cur = null;
-        var y = 0;
+        var x = 0, y = 0;
         for (var i = 0; i < ops.length; i++) {
             var o = ops[i];
             if (o[0] === "=") {
                 if (cur) { res.push(cur); cur = null; }
-                y = o[2] + 1;
+                x = o[1] + 1; y = o[2] + 1;
             } else {
-                if (!cur) { cur = { dels: [], ins: [], bPos: y }; }
-                if (o[0] === "-") { cur.dels.push(o[1]); } else { cur.ins.push(o[1]); y = o[1] + 1; }
+                if (!cur) { cur = { dels: [], ins: [], aPos: x, bPos: y }; }
+                if (o[0] === "-") { cur.dels.push(o[1]); x = o[1] + 1; }
+                else { cur.ins.push(o[1]); y = o[1] + 1; }
             }
         }
         if (cur) { res.push(cur); }
         return res;
     }
+
+    // 数字のかたまり・英単語は1単位、それ以外は1文字ずつに分ける
+    function tokens(s) {
+        return String(s).match(/[0-9\uFF10-\uFF19.,]+|[A-Za-z\uFF21-\uFF3A\uFF41-\uFF5A]+|[\s\S]/g) || [];
+    }
+
+
+    // 文字列を単位に分け、それぞれの開始位置も返す
+    function tokensWithPos(s) {
+        var re = /[0-9\uFF10-\uFF19.,]+|[A-Za-z\uFF21-\uFF3A\uFF41-\uFF5A]+|[\s\S]/g;
+        var t = [], pos = [], m;
+        s = String(s);
+        while ((m = re.exec(s)) !== null) { t.push(m[0]); pos.push(m.index); }
+        return { t: t, pos: pos };
+    }
+
+    // ================================================================
+    //  赤字照合の共通部品（src/akaji_core.js）
+    //  InDesign用・Acrobat用の両方に埋め込まれます。
+    //
+    //  赤字1件 = { no, page, kind, O, N, L, R, memo, author }
+    //    kind : replace（置換）/ insert（挿入）/ delete（削除）
+    //           comment（ハイライト等のコメント）/ other（メモ・手書き・図形）
+    //    O    : 赤字で消す文字（取り消し線の下の文字）
+    //    N    : 赤字で入れる文字
+    //    L, R : 赤字の位置の前後の文字（照合の手がかり）
+    // ================================================================
+
+    var AK_CTX = 6;
+    var AK_KIND = { replace: "置換", insert: "挿入", "delete": "削除", comment: "コメント", other: "メモ・手書き" };
+
+    // 照合用に文字をそろえる（全角英数→半角、空白・改行・制御文字を除く）
+    // ※1文字 → 0か1文字 の変換だけにしてある（位置がずれないように）
+    function akNorm(s) {
+        return String(s)
+            .replace(/[\uFF01-\uFF5E]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); })
+            .replace(/[\s\u3000\u00A0\u200B\u2028\u2029\uFEFF\u0000-\u001F]/g, "");
+    }
+
+    // 文字そのものではなく「指示」が書かれているもの（目視で確認する）
+    var AK_WORDS = ["トル", "とる", "ママ", "改行", "改段", "追い込", "追込", "アキ", "空き", "ツメ", "詰め",
+        "半角", "全角", "斜体", "イタリック", "太字", "ボールド", "ゴシック", "明朝", "ルビ", "上付", "下付",
+        "右寄", "左寄", "中央", "センター", "字下げ", "字上げ", "入れ替え", "入替", "書体", "級数", "ポイント",
+        "行間", "字間", "揃え", "そろえ", "イキ", "生かす", "生き", "トルツメ", "トルアキ"];
+
+    function akHasWord(s) {
+        for (var i = 0; i < AK_WORDS.length; i++) {
+            if (String(s).indexOf(AK_WORDS[i]) >= 0) { return true; }
+        }
+        return false;
+    }
+
+    var AK_DELETE_WORDS = ["トル", "とる", "削除", "トルツメ", "トルアキ", "トル詰め", "トル空き"];
+
+    function akIsDeleteWord(s) {
+        var n = akNorm(s);
+        for (var i = 0; i < AK_DELETE_WORDS.length; i++) {
+            if (n === AK_DELETE_WORDS[i]) { return true; }
+        }
+        return false;
+    }
+
+    // 判定：{ st: "ok" | "ng" | "chk", note }
+    //   T：新しい版の文字（akNorm 済み）
+    function akJudge(ins, T) {
+        var k = ins.kind;
+        if (k === "comment" || k === "other") { return { st: "chk", note: "コメント・手書きは目視で確認" }; }
+        var O = akNorm(ins.O || ""), N = akNorm(ins.N || ""), L = akNorm(ins.L || ""), R = akNorm(ins.R || "");
+        if ((k === "replace" || k === "insert") && N === "") { return { st: "chk", note: "入れる文字が空" }; }
+        if ((k === "replace" || k === "insert") && akHasWord(ins.N)) { return { st: "chk", note: "指示語のため目視で確認" }; }
+        if ((k === "replace" || k === "delete") && O === "") { return { st: "chk", note: "消す文字が読み取れない" }; }
+        if (L === "" && R === "") { return { st: "chk", note: "前後の文字が読み取れない" }; }
+
+        function test(l, r, note) {
+            var good, bad;
+            if (k === "replace") { good = l + N + r; bad = l + O + r; }
+            else if (k === "insert") { good = l + N + r; bad = l + r; }
+            else { good = l + r; bad = l + O + r; }
+            if (good !== "" && T.indexOf(good) >= 0) { return { st: "ok", note: note }; }
+            if (bad !== "" && T.indexOf(bad) >= 0) { return { st: "ng", note: note }; }
+            return null;
+        }
+        var r1 = test(L, R, "");
+        if (r1) { return r1; }
+        var r2 = test(L.substr(Math.max(0, L.length - 3)), R.substr(0, 3), "前後3文字で判定");
+        if (r2) { return r2; }
+        return { st: "chk", note: "まわりの文字も変わっているため目視で確認" };
+    }
+
+    // 変更箇所（前の文字・後の文字）が、この赤字で説明できるか
+    function akExplains(ins, bRawN, aRawN) {
+        var O = akNorm(ins.O || ""), N = akNorm(ins.N || ""), L = akNorm(ins.L || ""), R = akNorm(ins.R || "");
+        var L3 = L.substr(Math.max(0, L.length - 3)), R3 = R.substr(0, 3);
+        function has(t, p, minLen) { return p.length >= minLen && t.indexOf(p) >= 0; }
+        if (N !== "") {
+            if (has(aRawN, L3 + N, 2) || has(aRawN, N + R3, 2) || has(aRawN, N, 4)) { return true; }
+        }
+        if (O !== "") {
+            if (has(bRawN, L3 + O, 2) || has(bRawN, O + R3, 2) || has(bRawN, O, 4)) { return true; }
+        }
+        if (ins.kind === "delete" || ins.kind === "insert") {
+            if (has(bRawN, L3 + R3, 4) && aRawN.indexOf(L3 + R3) < 0) { return true; }
+        }
+        return false;
+    }
+
+    // ---------- 赤字リストファイル ----------
+    function akEnc(s) { try { return encodeURIComponent(s); } catch (e) { return ""; } }
+    function akDec(s) { try { return decodeURIComponent(s); } catch (e) { return ""; } }
+
+    function akSerialize(list, docName, dateText) {
+        var lines = ["AKAJI\tv1\t" + akEnc(docName) + "\t" + akEnc(dateText)];
+        for (var i = 0; i < list.length; i++) {
+            var a = list[i];
+            lines.push(["I", a.no, a.page, a.kind, akEnc(a.O || ""), akEnc(a.N || ""), akEnc(a.L || ""),
+                akEnc(a.R || ""), akEnc(a.memo || ""), akEnc(a.author || "")].join("\t"));
+        }
+        return lines.join("\n");
+    }
+
+    function akParse(text) {
+        var res = { ok: false, docName: "", date: "", list: [] };
+        var lines = String(text).split(/\r?\n/);
+        for (var i = 0; i < lines.length; i++) {
+            var c = lines[i].split("\t");
+            if (c[0] === "AKAJI") { res.ok = true; res.docName = akDec(c[2] || ""); res.date = akDec(c[3] || ""); }
+            else if (c[0] === "I") {
+                res.list.push({ no: Number(c[1]), page: Number(c[2]), kind: c[3], O: akDec(c[4] || ""),
+                    N: akDec(c[5] || ""), L: akDec(c[6] || ""), R: akDec(c[7] || ""),
+                    memo: akDec(c[8] || ""), author: akDec(c[9] || "") });
+            }
+        }
+        return res;
+    }
+
+    // ================================================================
+    //  2_修正箇所一覧：作業前と作業後で変わった箇所を一覧にする（赤字修正用）
+    // ================================================================
+
+    var CTX = 24;       // 変更箇所の前後に見せる文字数
 
     // ---------- 表示用 HTML ----------
     function esc(s) {
@@ -403,11 +547,6 @@
             .replace(/\n/g, '<span class="pm">¶</span>')
             .replace(/\t/g, '<span class="pm">→</span>')
             .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFEFF]/g, '<span class="pm">◆</span>');
-    }
-
-    // 数字のかたまり・英単語は1単位、それ以外は1文字ずつに分ける
-    function tokens(s) {
-        return String(s).match(/[0-9\uFF10-\uFF19.,]+|[A-Za-z\uFF21-\uFF3A\uFF41-\uFF5A]+|[\s\S]/g) || [];
     }
 
     // 文字単位の差分を「前」「後」の2行のHTMLにする
@@ -536,7 +675,8 @@
                     for (i = 0; i < hk.dels.length; i++) {
                         html = charDiffHtml(bu[hk.dels[i]], au[hk.ins[i]]);
                         pg = unitPage(a, kind, hk.ins[i]);
-                        out.push({ type: "修正", tag: KIND_LABEL[kind], warn: "", page: pg, b: html.b, a: html.a });
+                        out.push({ type: "修正", tag: KIND_LABEL[kind], warn: "", page: pg, b: html.b, a: html.a,
+                            bRaw: bu[hk.dels[i]], aRaw: au[hk.ins[i]] });
                     }
                 } else if (hk.dels.length > 0 && hk.ins.length > 0) {
                     var bs = [], as = [];
@@ -546,21 +686,23 @@
                     pg = unitPage(a, kind, hk.ins[0]);
                     out.push({ type: "修正", tag: KIND_LABEL[kind],
                         warn: BREAK_LABEL[kind] + "（" + hk.dels.length + "→" + hk.ins.length + "）",
-                        page: pg, b: html.b, a: html.a });
+                        page: pg, b: html.b, a: html.a, bRaw: bs.join("\r"), aRaw: as.join("\r") });
                 } else if (hk.dels.length > 0) {
                     var ds = [];
                     for (i = 0; i < hk.dels.length; i++) { ds.push(bu[hk.dels[i]]); }
                     pg = unitPage(a, kind, hk.bPos);
                     out.push({ type: "削除", tag: KIND_LABEL[kind],
                         warn: BREAK_LABEL[kind] + "（" + hk.dels.length + "減）",
-                        page: pg, b: wholeHtml(ds.join("\r"), "del"), a: '<span class="pm">（なし）</span>' });
+                        page: pg, b: wholeHtml(ds.join("\r"), "del"), a: '<span class="pm">（なし）</span>',
+                        bRaw: ds.join("\r"), aRaw: "" });
                 } else {
                     var is = [];
                     for (i = 0; i < hk.ins.length; i++) { is.push(au[hk.ins[i]]); }
                     pg = unitPage(a, kind, hk.ins[0]);
                     out.push({ type: "追加", tag: KIND_LABEL[kind],
                         warn: BREAK_LABEL[kind] + "（" + hk.ins.length + "増）",
-                        page: pg, b: '<span class="pm">（なし）</span>', a: wholeHtml(is.join("\r"), "ins") });
+                        page: pg, b: '<span class="pm">（なし）</span>', a: wholeHtml(is.join("\r"), "ins"),
+                        bRaw: "", aRaw: is.join("\r") });
                 }
             }
         }
@@ -575,7 +717,8 @@
             var a = after.stories[id];
             if (!a) {
                 out.push({ type: "削除", tag: "テキスト枠", warn: "テキストごと削除",
-                    page: { name: "?", off: 99999 }, b: wholeHtml(b.main, "del"), a: '<span class="pm">（なし）</span>' });
+                    page: { name: "?", off: 99999 }, b: wholeHtml(b.main, "del"), a: '<span class="pm">（なし）</span>',
+                    bRaw: b.main, aRaw: "" });
                 continue;
             }
             diffStory(b, a, out);
@@ -586,7 +729,7 @@
                 var st = after.stories[id];
                 out.push({ type: "追加", tag: "テキスト枠", warn: "",
                     page: pageOf(st.story.insertionPoints[0]),
-                    b: '<span class="pm">（なし）</span>', a: wholeHtml(st.main, "ins") });
+                    b: '<span class="pm">（なし）</span>', a: wholeHtml(st.main, "ins"), bRaw: "", aRaw: st.main });
             }
         }
         for (i = 0; i < out.length; i++) { out[i].seq = i; }
@@ -594,7 +737,80 @@
         return out;
     }
 
-    function buildHtml(docName, beforeDate, entries, items) {
+    // ---------- 赤字リスト（Acrobatで書き出したもの）との照合 ----------
+    function findAkajiFile(folder) {
+        var fs, best = null;
+        try { fs = folder.getFiles("akaji_list*.txt"); } catch (e) { return null; }
+        if (!fs) { return null; }
+        for (var i = 0; i < fs.length; i++) {
+            if (!(fs[i] instanceof File)) { continue; }
+            if (!best || fs[i].modified > best.modified) { best = fs[i]; }
+        }
+        return best;
+    }
+
+    function allTextNorm(after) {
+        var parts = [];
+        for (var i = 0; i < after.storyIds.length; i++) {
+            var st = after.stories[after.storyIds[i]];
+            parts.push(akNorm(st.main));
+            for (var c = 0; c < st.cells.length; c++) { parts.push(akNorm(st.cells[c])); }
+            for (var f = 0; f < st.fns.length; f++) { parts.push(akNorm(st.fns[f])); }
+        }
+        return parts.join("");
+    }
+
+    function applyAkaji(file, after, entries) {
+        var parsed = akParse(readText(file));
+        if (!parsed.ok) { return null; }
+        var T = allTextNorm(after);
+        var cnt = { ok: 0, ng: 0, chk: 0 }, i, j;
+        for (i = 0; i < parsed.list.length; i++) {
+            parsed.list[i].judge = akJudge(parsed.list[i], T);
+            cnt[parsed.list[i].judge.st]++;
+        }
+        var unexplained = 0;
+        for (i = 0; i < entries.length; i++) {
+            var e = entries[i];
+            var bN = akNorm(e.bRaw || ""), aN = akNorm(e.aRaw || "");
+            e.ak = false;
+            if (bN === "" && aN === "") { e.ak = true; continue; }   // 空行・改行だけの変化
+            for (j = 0; j < parsed.list.length && !e.ak; j++) {
+                if (akExplains(parsed.list[j], bN, aN)) { e.ak = true; }
+            }
+            if (!e.ak) { unexplained++; }
+        }
+        return { file: file, parsed: parsed, cnt: cnt, unexplained: unexplained };
+    }
+
+    var AK_ST = { ok: "○ 反映済み", ng: "× 未反映", chk: "△ 要確認" };
+
+    function akajiCell(a) {
+        var h = "";
+        var L = '<span class="ctx">' + vis(a.L) + '</span>', R = '<span class="ctx">' + vis(a.R) + '</span>';
+        if (a.kind === "replace") { h = L + '<del>' + vis(a.O) + '</del><ins>' + vis(a.N) + '</ins>' + R; }
+        else if (a.kind === "insert") { h = L + '<ins>' + vis(a.N) + '</ins>' + R; }
+        else if (a.kind === "delete") { h = L + '<del>' + vis(a.O) + '</del>' + R; }
+        else if (a.O) { h = L + '<b>' + vis(a.O) + '</b>' + R; }
+        if (a.memo) { h += (h ? '<br>' : '') + '<span class="note">メモ：' + esc(a.memo) + '</span>'; }
+        return h || '<span class="note">（文字の指定なし）</span>';
+    }
+
+    function akajiHtml(ak) {
+        var rows = [], list = ak.parsed.list;
+        for (var i = 0; i < list.length; i++) {
+            var a = list[i], j = a.judge;
+            rows.push('<tr class="ak-' + j.st + '"><td class="no">' + a.no + '</td><td class="pg">' + a.page + '</td>' +
+                '<td><span class="t t-修正">' + esc(AK_KIND[a.kind] || a.kind) + '</span></td><td class="tx">' + akajiCell(a) + '</td>' +
+                '<td class="ast st-' + j.st + '">' + AK_ST[j.st] + (j.note ? '<div class="note">' + esc(j.note) + '</div>' : '') + '</td></tr>');
+        }
+        return '<h2>赤字の反映状況</h2><div class="meta">赤字リスト：' + esc(ak.file.name) + '（元のPDF：' + esc(ak.parsed.docName) +
+            '）　※頁は赤字PDFのページ</div>' +
+            '<table><thead><tr><th>No.</th><th>頁</th><th>種類</th><th>赤字の内容（<del style="color:#fff;background:none">消す</del> → 入れる）</th><th>判定</th></tr></thead><tbody>' +
+            rows.join("") + '</tbody></table><h2>変更箇所の一覧</h2>';
+    }
+
+    function buildHtml(docName, beforeDate, entries, items, ak) {
         var warnCount = 0, i;
         for (i = 0; i < entries.length; i++) { if (entries[i].warn) { warnCount++; } }
         var objCount = items.removed.length + items.moved.length + items.added.length;
@@ -608,7 +824,8 @@
                 '<td class="pg">' + esc(e.page.name) + '</td>' +
                 '<td class="ty"><span class="t t-' + esc(e.type) + '">' + esc(e.type) + '</span>' +
                 (e.tag ? '<span class="tag">' + esc(e.tag) + '</span>' : '') +
-                (e.warn ? '<div class="w">⚠ ' + esc(e.warn) + '</div>' : '') + '</td>' +
+                (e.warn ? '<div class="w">⚠ ' + esc(e.warn) + '</div>' : '') +
+                (ak ? (e.ak ? '<div class="ak ak-y">赤字あり</div>' : '<div class="ak ak-n">赤字なし？</div>') : '') + '</td>' +
                 '<td class="tx"><div class="l"><span class="lb">前</span><span class="c">' + e.b + '</span></div>' +
                 '<div class="l"><span class="lb">後</span><span class="c">' + e.a + '</span></div></td>' +
                 '</tr>');
@@ -659,6 +876,11 @@
             '.pm{color:#9aa3ae;font-weight:400}' +
             'del .pm{color:#b42318;font-weight:700}ins .pm{color:#0b4f96;font-weight:700}' +
             'h2{font-size:16px;color:#1e3a5f;margin:22px 0 6px}' +
+            '.card.ok{background:#e8f4ec;color:#2f7d4f}.card.ng{background:#fbe9e7;color:#b42318}' +
+            '.ak{display:inline-block;font-size:11px;font-weight:700;border-radius:3px;padding:0 5px;margin-top:3px}' +
+            '.ak-y{background:#e8f4ec;color:#2f7d4f}.ak-n{background:#fbe9e7;color:#b42318}' +
+            'td.ast{width:110px;font-weight:800;white-space:nowrap}.st-ok{color:#2f7d4f}.st-ng{color:#b42318}.st-chk{color:#a15c00}' +
+            'tr.ak-ng td{background:#fff5f4}tr.ak-chk td{background:#fffaf0}.note{font-size:12px;color:#5b6472;font-weight:400}.ctx{color:#6b7280}' +
             '.empty{padding:30px;text-align:center;color:#2f7d4f;font-weight:700;background:#e8f4ec;border-radius:6px}' +
             '@media print{.bar,.howto{display:none}th{position:static}body{padding:0}}' +
             '</style></head><body>' +
@@ -669,15 +891,19 @@
             '<div class="card warn">⚠ 改行・脚注・セル数の増減<b>' + warnCount + '</b> 件</div>' +
             '<div class="card">オブジェクトの変化<b>' + objCount + '</b> 件</div>' +
             '<div class="card prog">照合済み<b id="done">0</b> / ' + entries.length + '</div>' +
+            (ak ? '<div class="card ok">赤字 ○反映<b>' + ak.cnt.ok + '</b></div><div class="card ng">×未反映<b>' + ak.cnt.ng + '</b></div>' +
+                '<div class="card warn">△要確認<b>' + ak.cnt.chk + '</b></div><div class="card ng">赤字なし？の変更<b>' + ak.unexplained + '</b></div>' : '') +
             '</div>' +
             '<div class="howto"><b>使い方：</b>赤字を見ながら、1件ずつ「指示どおりか」を確認してチェックを入れてください。' +
             '<br>・<b>一覧にあるのに赤字にない</b> → 指示にない変更（誤操作の可能性）　・<b>赤字にあるのに一覧にない</b> → 未修正' +
-            '<br>・⚠のついた行は改行などが増減しています。赤字の指示どおりか特に注意してください。</div>' +
+            '<br>・⚠のついた行は改行などが増減しています。赤字の指示どおりか特に注意してください。' +
+            (ak ? '<br>・<b>赤字なし？</b>の行は、どの赤字とも対応が見つからなかった変更です。指示にない変更の可能性があります。' : '') + '</div>' +
             '<div class="legend"><del>赤の取り消し線</del> = 消えた文字　<ins>青の太字</ins> = 増えた文字　' +
             '<span class="pm">¶</span> = 改行　<span class="pm">→</span> = タブ　<span class="pm">◆</span> = 特殊文字（アンカー・脚注番号など）</div>' +
             '<div class="bar"><label><input type="checkbox" id="onlyWarn"> ⚠の行だけ表示</label>　' +
             '<label><input type="checkbox" id="hideDone"> 照合済みを隠す</label>　' +
             '<button onclick="window.print()">印刷／PDF保存</button></div>' +
+            (ak ? akajiHtml(ak) : '') +
             (entries.length ?
                 '<table><thead><tr><th>済</th><th>No.</th><th>ページ</th><th>種類</th><th>内容（前 → 後）</th></tr></thead><tbody>' +
                 rows.join("") + '</tbody></table>' :
@@ -713,12 +939,14 @@
         return;
     }
 
-    var entries, items, html, outFile;
+    var entries, items, html, outFile, ak;
     try {
         var after = liveState(doc);
         entries = buildEntries(before, after);
         items = compareItems(before, after);
-        html = buildHtml(doc.name, before.meta ? before.meta.date : "不明", entries, items);
+        var akFile = findAkajiFile(folder);
+        ak = akFile ? applyAkaji(akFile, after, entries) : null;
+        html = buildHtml(doc.name, before.meta ? before.meta.date : "不明", entries, items, ak);
         outFile = new File(folder.fsName + "/修正箇所一覧_" + stampText() + ".html");
         writeText(outFile, html);
     } catch (e) {
@@ -733,7 +961,9 @@
     alert("修正箇所の一覧を作りました。\n\n" +
         "・変更箇所：" + entries.length + "件\n" +
         "・うち改行などの増減（⚠）：" + warnN + "件\n" +
-        "・オブジェクトの変化：" + (items.removed.length + items.moved.length + items.added.length) + "件\n\n" +
+        "・オブジェクトの変化：" + (items.removed.length + items.moved.length + items.added.length) + "件\n" +
+        (ak ? "\n【赤字リストとの照合】\n・○反映済み " + ak.cnt.ok + "件　×未反映 " + ak.cnt.ng + "件　△要確認 " + ak.cnt.chk + "件\n" +
+              "・赤字と対応しない変更（赤字なし？）：" + ak.unexplained + "件\n" : "\n（赤字リストなし：一覧だけ作りました）\n") + "\n" +
         "ブラウザで一覧を開きます。赤字と照合してください。");
     outFile.execute();
 

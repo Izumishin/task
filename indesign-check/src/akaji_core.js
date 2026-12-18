@@ -1,0 +1,118 @@
+    // ================================================================
+    //  赤字照合の共通部品（src/akaji_core.js）
+    //  InDesign用・Acrobat用の両方に埋め込まれます。
+    //
+    //  赤字1件 = { no, page, kind, O, N, L, R, memo, author }
+    //    kind : replace（置換）/ insert（挿入）/ delete（削除）
+    //           comment（ハイライト等のコメント）/ other（メモ・手書き・図形）
+    //    O    : 赤字で消す文字（取り消し線の下の文字）
+    //    N    : 赤字で入れる文字
+    //    L, R : 赤字の位置の前後の文字（照合の手がかり）
+    // ================================================================
+
+    var AK_CTX = 6;
+    var AK_KIND = { replace: "置換", insert: "挿入", "delete": "削除", comment: "コメント", other: "メモ・手書き" };
+
+    // 照合用に文字をそろえる（全角英数→半角、空白・改行・制御文字を除く）
+    // ※1文字 → 0か1文字 の変換だけにしてある（位置がずれないように）
+    function akNorm(s) {
+        return String(s)
+            .replace(/[\uFF01-\uFF5E]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); })
+            .replace(/[\s\u3000\u00A0\u200B\u2028\u2029\uFEFF\u0000-\u001F]/g, "");
+    }
+
+    // 文字そのものではなく「指示」が書かれているもの（目視で確認する）
+    var AK_WORDS = ["トル", "とる", "ママ", "改行", "改段", "追い込", "追込", "アキ", "空き", "ツメ", "詰め",
+        "半角", "全角", "斜体", "イタリック", "太字", "ボールド", "ゴシック", "明朝", "ルビ", "上付", "下付",
+        "右寄", "左寄", "中央", "センター", "字下げ", "字上げ", "入れ替え", "入替", "書体", "級数", "ポイント",
+        "行間", "字間", "揃え", "そろえ", "イキ", "生かす", "生き", "トルツメ", "トルアキ"];
+
+    function akHasWord(s) {
+        for (var i = 0; i < AK_WORDS.length; i++) {
+            if (String(s).indexOf(AK_WORDS[i]) >= 0) { return true; }
+        }
+        return false;
+    }
+
+    var AK_DELETE_WORDS = ["トル", "とる", "削除", "トルツメ", "トルアキ", "トル詰め", "トル空き"];
+
+    function akIsDeleteWord(s) {
+        var n = akNorm(s);
+        for (var i = 0; i < AK_DELETE_WORDS.length; i++) {
+            if (n === AK_DELETE_WORDS[i]) { return true; }
+        }
+        return false;
+    }
+
+    // 判定：{ st: "ok" | "ng" | "chk", note }
+    //   T：新しい版の文字（akNorm 済み）
+    function akJudge(ins, T) {
+        var k = ins.kind;
+        if (k === "comment" || k === "other") { return { st: "chk", note: "コメント・手書きは目視で確認" }; }
+        var O = akNorm(ins.O || ""), N = akNorm(ins.N || ""), L = akNorm(ins.L || ""), R = akNorm(ins.R || "");
+        if ((k === "replace" || k === "insert") && N === "") { return { st: "chk", note: "入れる文字が空" }; }
+        if ((k === "replace" || k === "insert") && akHasWord(ins.N)) { return { st: "chk", note: "指示語のため目視で確認" }; }
+        if ((k === "replace" || k === "delete") && O === "") { return { st: "chk", note: "消す文字が読み取れない" }; }
+        if (L === "" && R === "") { return { st: "chk", note: "前後の文字が読み取れない" }; }
+
+        function test(l, r, note) {
+            var good, bad;
+            if (k === "replace") { good = l + N + r; bad = l + O + r; }
+            else if (k === "insert") { good = l + N + r; bad = l + r; }
+            else { good = l + r; bad = l + O + r; }
+            if (good !== "" && T.indexOf(good) >= 0) { return { st: "ok", note: note }; }
+            if (bad !== "" && T.indexOf(bad) >= 0) { return { st: "ng", note: note }; }
+            return null;
+        }
+        var r1 = test(L, R, "");
+        if (r1) { return r1; }
+        var r2 = test(L.substr(Math.max(0, L.length - 3)), R.substr(0, 3), "前後3文字で判定");
+        if (r2) { return r2; }
+        return { st: "chk", note: "まわりの文字も変わっているため目視で確認" };
+    }
+
+    // 変更箇所（前の文字・後の文字）が、この赤字で説明できるか
+    function akExplains(ins, bRawN, aRawN) {
+        var O = akNorm(ins.O || ""), N = akNorm(ins.N || ""), L = akNorm(ins.L || ""), R = akNorm(ins.R || "");
+        var L3 = L.substr(Math.max(0, L.length - 3)), R3 = R.substr(0, 3);
+        function has(t, p, minLen) { return p.length >= minLen && t.indexOf(p) >= 0; }
+        if (N !== "") {
+            if (has(aRawN, L3 + N, 2) || has(aRawN, N + R3, 2) || has(aRawN, N, 4)) { return true; }
+        }
+        if (O !== "") {
+            if (has(bRawN, L3 + O, 2) || has(bRawN, O + R3, 2) || has(bRawN, O, 4)) { return true; }
+        }
+        if (ins.kind === "delete" || ins.kind === "insert") {
+            if (has(bRawN, L3 + R3, 4) && aRawN.indexOf(L3 + R3) < 0) { return true; }
+        }
+        return false;
+    }
+
+    // ---------- 赤字リストファイル ----------
+    function akEnc(s) { try { return encodeURIComponent(s); } catch (e) { return ""; } }
+    function akDec(s) { try { return decodeURIComponent(s); } catch (e) { return ""; } }
+
+    function akSerialize(list, docName, dateText) {
+        var lines = ["AKAJI\tv1\t" + akEnc(docName) + "\t" + akEnc(dateText)];
+        for (var i = 0; i < list.length; i++) {
+            var a = list[i];
+            lines.push(["I", a.no, a.page, a.kind, akEnc(a.O || ""), akEnc(a.N || ""), akEnc(a.L || ""),
+                akEnc(a.R || ""), akEnc(a.memo || ""), akEnc(a.author || "")].join("\t"));
+        }
+        return lines.join("\n");
+    }
+
+    function akParse(text) {
+        var res = { ok: false, docName: "", date: "", list: [] };
+        var lines = String(text).split(/\r?\n/);
+        for (var i = 0; i < lines.length; i++) {
+            var c = lines[i].split("\t");
+            if (c[0] === "AKAJI") { res.ok = true; res.docName = akDec(c[2] || ""); res.date = akDec(c[3] || ""); }
+            else if (c[0] === "I") {
+                res.list.push({ no: Number(c[1]), page: Number(c[2]), kind: c[3], O: akDec(c[4] || ""),
+                    N: akDec(c[5] || ""), L: akDec(c[6] || ""), R: akDec(c[7] || ""),
+                    memo: akDec(c[8] || ""), author: akDec(c[9] || "") });
+            }
+        }
+        return res;
+    }
