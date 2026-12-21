@@ -1296,8 +1296,23 @@
         try {
             var r = app.browseForDoc({ bSave: false });
             if (!r || !r.cPath) { return null; }
+            akLastPath = { cPath: r.cPath, cFS: r.cFS };
             var d = app.openDoc({ cPath: r.cPath, cFS: r.cFS, bHidden: !visible });
             return d || null;
+        } finally {
+            app.endPriv();
+        }
+    });
+    var akLastPath = null;
+
+    // \u6700\u5F8C\u306B\u9078\u3093\u3060PDF\u3092\u753B\u9762\u306B\u958B\u304F\uFF08\u8AAD\u307F\u8FBC\u307F\u306F\u898B\u3048\u306A\u3044\u72B6\u614B\u3067\u6E08\u307E\u305B\u3001\u67A0\u3092\u4ED8\u3051\u308B\u3068\u304D\u3060\u3051\u958B\u304F\uFF09
+    var akOpenVisible = app.trustedFunction(function () {
+        app.beginPriv();
+        try {
+            if (!akLastPath) { return null; }
+            return app.openDoc({ cPath: akLastPath.cPath, cFS: akLastPath.cFS }) || null;
+        } catch (e) {
+            return null;
         } finally {
             app.endPriv();
         }
@@ -1479,9 +1494,10 @@
             if (!doc.getAnnots()) { akAlert("\u3053\u306EPDF\u306B\u306F\u8D64\u5B57\uFF08\u6CE8\u91C8\uFF09\u304C\u3042\u308A\u307E\u305B\u3093\u3002\n\u8D64\u5B57\u306E\u5165\u3063\u305FPDF\u3092\u958B\u3044\u3066\u304B\u3089\u5B9F\u884C\u3057\u3066\u304F\u3060\u3055\u3044\u3002"); return; }
 
             akAlert("\u6B21\u306E\u753B\u9762\u3067\u3001\u4FEE\u6B63\u5F8C\u306EPDF\uFF08\u518D\u6821PDF\u306A\u3069\uFF09\u3092\u9078\u3093\u3067\u304F\u3060\u3055\u3044\u3002", 3);
-            var after = akBrowseOpen(true);
+            // \u4FEE\u6B63\u5F8CPDF\u306F\u898B\u3048\u306A\u3044\u72B6\u614B\u3067\u958B\u3044\u3066\u8AAD\u3080\uFF08\u753B\u9762\u306B\u51FA\u3057\u306A\u304C\u3089\u8AAD\u3080\u3068\u3001Acrobat\u304C\u5FDC\u7B54\u3057\u306A\u304F\u306A\u308B\u3053\u3068\u304C\u3042\u308B\uFF09
+            var after = akBrowseOpen(false);
             if (!after) { return; }
-            var afterName = after.documentFileName;
+            var afterName = after.documentFileName, afterPages = after.numPages;
             var t0 = new Date().getTime();
             akDiagT = new Date().getTime();
             var aWords = akReadWords(after, true);
@@ -1508,7 +1524,7 @@
                 if (j.loc) { box = j.loc.e > j.loc.s ? akBox(aChars, j.loc.s, j.loc.e - 1) : akGapBox(aChars, j.loc.s); }
                 if (!box && a.s >= 0) {   // \u5834\u6240\u304C\u898B\u3064\u304B\u3089\u306A\u3044\u3068\u304D\u306F\u3001\u8D64\u5B57PDF\u3068\u540C\u3058\u30DA\u30FC\u30B8\u30FB\u4F4D\u7F6E\u306B
                     box = a.e >= a.s ? akBox(chars, a.s, a.e) : akGapBox(chars, a.s);
-                    if (box && box.p >= after.numPages) { box = null; }
+                    if (box && box.p >= afterPages) { box = null; }
                 }
                 var what = a.O ? "\u300C" + akClip(a.O, 20) + "\u300D" : "";
                 marks.push({ box: box, red: j.st === "ng", subject: j.st === "ng" ? "\u672A\u53CD\u6620" : "\u8981\u78BA\u8A8D",
@@ -1525,7 +1541,9 @@
                 marks.push({ box: x.box, red: false, subject: "\u6307\u793A\u306B\u306A\u3044\u5909\u66F4",
                     text: "\u6307\u793A\u306B\u306A\u3044\u5909\u66F4" + (x.D ? "\n\u6D88\u3048\u305F\uFF1A" + akClip(x.D, 40) : "") + (x.I ? "\n\u5897\u3048\u305F\uFF1A" + akClip(x.I, 40) : "") });
             }
-            var made = akMark(after, marks);
+            akCloseDoc(after);
+            var shown = akOpenVisible(), made = 0;
+            if (shown) { made = akMark(shown, marks); after = shown; }
             akIdle();
             akLap("\u67A0\u3092\u4ED8\u3051\u307E\u3057\u305F\uFF08" + made + "\u500B\uFF09");
             try { after.bringToFront(); } catch (eb) {}

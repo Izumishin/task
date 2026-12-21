@@ -847,8 +847,23 @@
         try {
             var r = app.browseForDoc({ bSave: false });
             if (!r || !r.cPath) { return null; }
+            akLastPath = { cPath: r.cPath, cFS: r.cFS };
             var d = app.openDoc({ cPath: r.cPath, cFS: r.cFS, bHidden: !visible });
             return d || null;
+        } finally {
+            app.endPriv();
+        }
+    });
+    var akLastPath = null;
+
+    // 最後に選んだPDFを画面に開く（読み込みは見えない状態で済ませ、枠を付けるときだけ開く）
+    var akOpenVisible = app.trustedFunction(function () {
+        app.beginPriv();
+        try {
+            if (!akLastPath) { return null; }
+            return app.openDoc({ cPath: akLastPath.cPath, cFS: akLastPath.cFS }) || null;
+        } catch (e) {
+            return null;
         } finally {
             app.endPriv();
         }
@@ -1030,9 +1045,10 @@
             if (!doc.getAnnots()) { akAlert("このPDFには赤字（注釈）がありません。\n赤字の入ったPDFを開いてから実行してください。"); return; }
 
             akAlert("次の画面で、修正後のPDF（再校PDFなど）を選んでください。", 3);
-            var after = akBrowseOpen(true);
+            // 修正後PDFは見えない状態で開いて読む（画面に出しながら読むと、Acrobatが応答しなくなることがある）
+            var after = akBrowseOpen(false);
             if (!after) { return; }
-            var afterName = after.documentFileName;
+            var afterName = after.documentFileName, afterPages = after.numPages;
             var t0 = new Date().getTime();
             akDiagT = new Date().getTime();
             var aWords = akReadWords(after, true);
@@ -1059,7 +1075,7 @@
                 if (j.loc) { box = j.loc.e > j.loc.s ? akBox(aChars, j.loc.s, j.loc.e - 1) : akGapBox(aChars, j.loc.s); }
                 if (!box && a.s >= 0) {   // 場所が見つからないときは、赤字PDFと同じページ・位置に
                     box = a.e >= a.s ? akBox(chars, a.s, a.e) : akGapBox(chars, a.s);
-                    if (box && box.p >= after.numPages) { box = null; }
+                    if (box && box.p >= afterPages) { box = null; }
                 }
                 var what = a.O ? "「" + akClip(a.O, 20) + "」" : "";
                 marks.push({ box: box, red: j.st === "ng", subject: j.st === "ng" ? "未反映" : "要確認",
@@ -1076,7 +1092,9 @@
                 marks.push({ box: x.box, red: false, subject: "指示にない変更",
                     text: "指示にない変更" + (x.D ? "\n消えた：" + akClip(x.D, 40) : "") + (x.I ? "\n増えた：" + akClip(x.I, 40) : "") });
             }
-            var made = akMark(after, marks);
+            akCloseDoc(after);
+            var shown = akOpenVisible(), made = 0;
+            if (shown) { made = akMark(shown, marks); after = shown; }
             akIdle();
             akLap("枠を付けました（" + made + "個）");
             try { after.bringToFront(); } catch (eb) {}
