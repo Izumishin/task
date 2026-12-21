@@ -96,12 +96,54 @@
         return n;
     }
 
+    // 説明の文（「p.13と同じように」など）で、入れる文字ではないもの
+    function akIsExplain(s) {
+        return /ように|同じ|合わせ|統一|参照|揃え|そろえ|p\.|ページ|とする|にする|して|なので|ため|入れる|変更|修正/.test(String(s));
+    }
+
+    // 指示文のうち「入れる文字（直した後の文字）」とみなせるもの。短い方が長い方に含まれるときは長い方だけ
+    function akTokensOf(labels) {
+        var c = [], i, j;
+        for (i = 0; i < labels.length; i++) {
+            var raw = String(labels[i]), t = akNorm(raw);
+            if (t === "" || t.length > 12 || akIsQuery(raw) || akHasWord(raw) || akIsExplain(raw) || akIsDeleteWord(raw)) { continue; }
+            if (/トル|削除/.test(raw)) { continue; }
+            c.push(t);
+        }
+        var out = [];
+        for (i = 0; i < c.length; i++) {
+            var inner = false;
+            for (j = 0; j < c.length; j++) { if (j !== i && c[j].length > c[i].length && c[j].indexOf(c[i]) >= 0) { inner = true; } }
+            if (!inner && out.indexOf(c[i]) < 0) { out.push(c[i]); }
+        }
+        return out;
+    }
+
+    // メモから指示文を取り出す（赤字リストから読んだときなど labels がないとき）
+    function akLabelsOf(ins) {
+        if (ins.labels && ins.labels.length) { return ins.labels; }
+        var r = [], re = /指示「([\s\S]*?)」(?=\s|$|　|\/)/g, m;
+        while ((m = re.exec(String(ins.memo || ""))) !== null) { r.push(m[1]); }
+        return r;
+    }
+
     // 指示文（メモ）から、何を確かめればよいかを読み取る
-    function akRuleOf(memo) {
+    function akRuleOf(memo, labels) {
         var m = String(memo || "").replace(/（手書き[^）]*）/g, "");
-        var r = { query: akIsQuery(m), del: false, kata: false, maru: false, sup: false, sub: false,
+        var q = akIsQuery(m);
+        if (labels && labels.length) {
+            q = true;
+            for (var li = 0; li < labels.length; li++) { if (!akIsQuery(labels[li])) { q = false; } }
+        }
+        var r = { query: q, tokens: akTokensOf(labels || []), del: false, kata: false, maru: false, sup: false, sub: false,
                   swap: null, tsume: false, ake: false, kaigyo: false, oikomi: false, any: false };
         if (/トル|削除|とる/.test(m) && !/トルツメ.*\?/.test(m)) { r.del = true; }
+        // 「。トル」「「　」はトル」：消す文字が書いてある
+        var dm = m.match(/([^\s「」]{1,3}|「[^」]{0,3}」)は?トル/);
+        if (dm) {
+            var dt = akNorm(dm[1].replace(/^「(.*)」$/, function (x, y) { return /^[\s\u3000]*$/.test(y) ? "「」" : y; }));
+            if (dt && !/[ぁ-んァ-ン一-龠]/.test(dt)) { r.delChars = dt; }
+        }
         if (/片パーレン|片かっこ|片括弧/.test(m)) { r.kata = true; }
         else if (/パーレン|丸かっこ|丸括弧/.test(m)) { r.maru = true; }
         if (/上付/.test(m)) { r.sup = true; }
@@ -112,11 +154,19 @@
         var re = new RegExp("(" + names.join("|") + ")を(" + names.join("|") + ")に");
         var mm = m.match(re);
         if (mm) { r.swap = { from: akSymOf(mm[1]), to: akSymOf(mm[2]), fromName: mm[1], toName: mm[2] }; }
+        else {
+            // 「”となっているので“にする」「AをBにする」など、文字そのものの置き換え
+            var lm = m.match(/([^\s「」、。]{1,3})(?:となっているので|となっているため|になっているので|を)[、，,]?([^\s「」、。]{1,3})に(?:する|変更|直す|統一|修正)/);
+            if (lm && !/アキ|ツメ|トル/.test(lm[0])) {
+                var f0 = akNorm(lm[1]), t0 = akNorm(lm[2]);
+                if (f0 && t0 && f0 !== t0) { r.swap = { from: f0, to: t0, fromName: "「" + lm[1] + "」", toName: "「" + lm[2] + "」", lit: true }; }
+            }
+        }
         if (/ツメ|詰め|つめ|ベタ/.test(m) && !r.del) { r.tsume = true; }
         if (/アキを?入れ|アケ|空け|あけ/.test(m)) { r.ake = true; }
         if (/改行/.test(m) && !/改行しない|改行トル/.test(m)) { r.kaigyo = true; }
         if (/追い込|追込|改行トル/.test(m)) { r.oikomi = true; }
-        r.any = r.del || r.kata || r.maru || r.sup || r.sub || !!r.swap || r.tsume || r.ake || r.kaigyo || r.oikomi;
+        r.any = r.del || r.kata || r.maru || r.sup || r.sub || !!r.swap || r.tsume || r.ake || r.kaigyo || r.oikomi || r.tokens.length > 0;
         return r;
     }
 
@@ -124,12 +174,20 @@
     //   T  ：新しい版の文字（akNorm 済み）
     //   geo：位置で確かめる関数（Acrobat のみ）。geo(名前, ins, loc) → true / false / null（分からない）
     //        名前：sup, sub, tsume, ake, gap（すき間が変わったか）, kaigyo, oikomi
-    function akJudge(ins, T, geo) {
-        var loc = (ins.L || ins.R) ? akLocate(ins, T) : null;
+    //   hint：場所の候補（Acrobat では文書全体の比較から求めた場所）
+    function akJudge(ins, T, geo, hint) {
+        var loc = hint || ((ins.L || ins.R) ? akLocate(ins, T) : null);
         var res = akJudgeMain(ins, T, loc, geo || null);
         res.after = loc ? T.substring(loc.s, loc.e) : null;
         res.loc = loc;
         return res;
+    }
+
+    function akCountStr(t, w) {
+        if (!w) { return 0; }
+        var n = 0, i = t.indexOf(w);
+        while (i >= 0) { n++; i = t.indexOf(w, i + w.length); }
+        return n;
     }
 
     function akJudgeMain(ins, T, loc, geo) {
@@ -140,20 +198,26 @@
 
         // 印（ハイライト・囲みなど）＋指示文、指示文だけ：指示の中身を読んで判定
         if (k === "comment" || k === "other") {
-            var rule = akRuleOf(ins.memo);
+            var rule = akRuleOf(ins.memo, akLabelsOf(ins));
             if (rule.query) { return { st: "skip", note: "著者への質問・確認（判定しない）" }; }
-            if (!ins.L && !ins.R) {
+            if (!ins.L && !ins.R && !loc) {
                 if (!ins.memo || ins.memo === "（手書き）") { return { st: "skip", note: "手書きだけ（判定しない）" }; }
                 return { st: "chk", note: "指示の場所が分からない：目で確認" };
             }
             if (!loc) { return { st: "chk", note: "場所が見つからない（まわりの文字も変わった）：目で確認" }; }
             var after = T.substring(loc.s, loc.e);
+            // 前後3文字ずつ広げた範囲（印の位置が少しずれていても数えられるように）
+            var pw = L.substr(Math.max(0, L.length - 3)) + O + R.substr(0, 3);
+            var aw = T.substring(Math.max(0, loc.s - 3), loc.e + 3);
             var fails = [], oks = [], unknown = [];
             function put(v, okText, ngText) {
                 if (v === true) { oks.push(okText); } else if (v === false) { fails.push(ngText); } else { unknown.push(okText); }
             }
             function g(name) { return geo ? geo(name, ins, loc) : null; }
-            if (rule.del) { put(O === "" ? null : after.indexOf(O) < 0, "トル", "トルになっていない"); }
+            if (rule.delChars) {
+                var hb = akCountIn(pw, rule.delChars), ha = akCountIn(aw, rule.delChars);
+                put(hb === 0 ? null : ha < hb, "トル", "「" + rule.delChars + "」が残っている");
+            } else if (rule.del) { put(O === "" ? null : after.indexOf(O) < 0, "トル", "トルになっていない"); }
             if (rule.kata || rule.maru) {
                 var d = O.replace(/[^0-9]/g, "");
                 var want = rule.kata ? new RegExp("^" + d + "\\)$") : new RegExp("^\\(" + d + "\\)$");
@@ -163,12 +227,14 @@
             if (rule.sup) { put(g("sup"), "上付き", "上付きになっていない"); }
             if (rule.sub) { put(g("sub"), "下付き", "下付きになっていない"); }
             if (rule.swap) {
-                var src = O !== "" ? O : after;
-                var had = akCountIn(O !== "" ? O : after, rule.swap.from);
-                var left = akCountIn(after, rule.swap.from);
-                if (O === "" && left > 0) { put(false, "", rule.swap.fromName + "が残っている"); }
-                else if (had === 0) { put(null, rule.swap.toName + "に", ""); }
-                else { put(left === 0 && akCountIn(after, rule.swap.to) > 0, rule.swap.toName + "に", rule.swap.fromName + "が残っている"); }
+                var cnt = rule.swap.lit ? akCountStr : akCountIn;
+                var had = cnt(pw, rule.swap.from), left = cnt(aw, rule.swap.from);
+                if (had === 0) { put(left > 0 ? false : null, rule.swap.toName + "に", rule.swap.fromName + "が残っている"); }
+                else { put(left < had && cnt(aw, rule.swap.to) > cnt(pw, rule.swap.to), rule.swap.toName + "に", rule.swap.fromName + "が残っている"); }
+            }
+            for (var ti = 0; ti < rule.tokens.length; ti++) {
+                var tk = rule.tokens[ti];
+                put(akCountStr(aw, tk) > akCountStr(pw, tk) || (O !== "" && after === tk), "「" + tk + "」", "「" + tk + "」になっていない（今：" + (after.length < 4 ? aw : after.length > 20 ? after.substr(0, 20) + "…" : after) + "）");
             }
             if (rule.tsume) { put(g("tsume"), "ツメ", "アキが詰まっていない"); }
             if (rule.ake) { put(g("ake"), "アキ", "アキが入っていない"); }

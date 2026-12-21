@@ -263,8 +263,21 @@
         return ox >= 0.5 * Math.min(a.x1 - a.x0, b.x1 - b.x0);
     }
 
-    function akReadProof(doc, afterT) {
+    //   aChars：修正後PDFの文字（あれば、同じ場所に残っているかで見分ける）
+    function akReadProof(doc, afterT, aChars) {
         var words = akReadWords(doc, true);
+        // 単語ごとに、修正後PDFの同じ場所に残っている文字の割合
+        var keep = null;
+        if (aChars) {
+            var pre = akBuildChars(words, null), pmap = akCharMap(pre, aChars), tot = {}, kept = {};
+            keep = {};
+            for (var pc = 0; pc < pre.length; pc++) {
+                var wk = pre[pc].w;
+                tot[wk] = (tot[wk] || 0) + 1;
+                if (pmap[pc] >= 0) { kept[wk] = (kept[wk] || 0) + 1; }
+            }
+            for (var wk2 in tot) { keep[wk2] = { t: tot[wk2], k: kept[wk2] || 0 }; }
+        }
         doc.syncAnnotScan();
         var all = doc.getAnnots() || [];
         var A = [], byName = {}, i, j, k, a;
@@ -312,6 +325,20 @@
                 }
                 if (!touched) { free[i].push(pt); }
             }
+        }
+        // 線のないテキストボックス（補足の書き込み）は、すぐそばの注釈と同じグループ
+        for (i = 0; i < n; i++) {
+            if (A[i].type !== "FreeText" || isReply[i]) { continue; }
+            var alone = true;
+            for (j = 0; j < n; j++) { if (j !== i && find(j) === find(i)) { alone = false; break; } }
+            if (!alone) { continue; }
+            var bj = -1, bd0 = AK_LABEL;
+            for (j = 0; j < n; j++) {
+                if (j === i || A[j].page !== A[i].page || isReply[j] || A[j].type === "Popup") { continue; }
+                var dj = akRectDist(rects[i], rects[j]);
+                if (dj < bd0) { bd0 = dj; bj = j; }
+            }
+            if (bj >= 0) { union(bj, i); }
         }
         // 手書きが印に重なっていれば同じグループ
         for (i = 0; i < n; i++) {
@@ -392,11 +419,20 @@
         // 修正後PDFにも同じ行があるか（true＝本文、false＝指示文、null＝分からない）
         function inAfter(wi) {
             if (!afterT) { return null; }
-            var row = peekRow(wi), t = "";
-            for (var r = 0; r < row.length; r++) { t += words[row[r]].raw; }
+            var row = peekRow(wi), t = "", r;
+            if (keep) {
+                var kt = 0, kk = 0;
+                for (r = 0; r < row.length; r++) { var kw = keep[row[r]]; if (kw) { kt += kw.t; kk += kw.k; } }
+                if (kt >= 2) { return kk >= 0.6 * kt; }
+            }
+            for (r = 0; r < row.length; r++) { t += words[row[r]].raw; }
             t = akNorm(t);
             if (t.length < 4) { return null; }
-            return afterT.indexOf(t) >= 0;
+            if (afterT.indexOf(t) >= 0) { return true; }
+            // 一部が直された本文の行もあるので、4文字ずつに区切って半分以上が修正後にあれば本文
+            var hit = 0, all = 0;
+            for (var c = 0; c + 4 <= t.length; c += 2) { all++; if (afterT.indexOf(t.substr(c, 4)) >= 0) { hit++; } }
+            return hit * 2 >= all;
         }
         function looksLabel(wi, alone) {
             if (skip[wi]) { return true; }
@@ -413,6 +449,9 @@
             if (!labelOf[root].wordSet) { labelOf[root].wordSet = {}; }
             for (var s1 in skip) { if (!before[s1]) { labelOf[root].wordSet[s1] = true; } }
         }
+        // 指示文が注釈（テキストボックス）で書かれているグループでは、線の空いた端は対象を指している
+        var hasFT = {};
+        for (i = 0; i < n; i++) { if (A[i].type === "FreeText" && akStr(A[i].contents)) { hasFT[find(i)] = true; } }
         var order = [];
         for (i = 0; i < n; i++) { if (ends[i] && free[i].length === 1) { order.push(i); } }
         for (i = 0; i < n; i++) { if (ends[i] && free[i].length === 2) { order.push(i); } }
@@ -429,7 +468,7 @@
             var isLab = [];
             for (k = 0; k < cand.length; k++) {
                 var cw = cand[k].w;
-                isLab[k] = cw >= 0 && looksLabel(cw, cand.length === 1);
+                isLab[k] = cw >= 0 && !hasFT[root] && looksLabel(cw, cand.length === 1);
             }
             if (!afterT && cand.length === 2 && !isLab[0] && !isLab[1] && cand[0].w >= 0 && cand[1].w >= 0) {
                 isLab[sideDist(cand[0].w) <= sideDist(cand[1].w) ? 0 : 1] = true;
@@ -474,15 +513,21 @@
             if (bw >= 0) { addLabel(rootI, bw); }
         }
         // 線でつながっていない書き込み（注釈のそばにあって、修正後PDFにない、ぽつんとした行）
+        //   同じ行の余白に書かれた短いメモ（直した後の文字など）は、その行の印のグループに加える
         if (afterT) {
             for (var wi4 = 0; wi4 < words.length; wi4++) {
                 var w4 = words[wi4];
                 if (skip[wi4] || w4.out) { continue; }
-                var near = false;
-                for (j = 0; j < n && !near; j++) {
-                    if (A[j].page === w4.p && !isReply[j] && akRectDist(akBoxRect(w4.b), rects[j]) <= AK_LABEL) { near = true; }
+                var wr = akBoxRect(w4.b), nearJ = -1, nearD = 1e9;
+                for (j = 0; j < n; j++) {
+                    if (A[j].page !== w4.p || isReply[j] || A[j].type === "Popup") { continue; }
+                    var dd4 = akRectDist(wr, rects[j]);
+                    var band = Math.min(wr[3], rects[j][3]) - Math.max(wr[1], rects[j][1]) > 0 &&
+                               akNorm(w4.raw).length <= 12 && dd4 <= 120 && AK_MARKS[A[j].type];
+                    if ((dd4 <= AK_LABEL || band) && dd4 < nearD) { nearD = dd4; nearJ = j; }
                 }
-                if (near && !insideMark(wi4) && inAfter(wi4) === false && isolated(wi4)) { takeRow(wi4); }
+                if (nearJ < 0 || insideMark(wi4) || inAfter(wi4) !== false || !isolated(wi4)) { continue; }
+                addLabel(find(nearJ), wi4);
             }
         }
 
@@ -491,13 +536,22 @@
         var list = [];
         function ctxL(pos) { return akJoin(chars, pos - AK_CTX, pos - 1); }
         function ctxR(pos) { return akJoin(chars, pos, pos + AK_CTX - 1); }
+        function groupLabels(idx) {
+            var root = find(idx), r = [], m;
+            var labs = labelOf[root] || [];
+            for (m = 0; m < labs.length; m++) { r.push(labs[m]); }
+            for (m = 0; m < n; m++) {
+                if (find(m) === root && A[m].type === "FreeText" && akStr(A[m].contents)) { r.push(akStr(A[m].contents).replace(/[\r\n]+/g, " ").replace(/\s+$/, "")); }
+            }
+            return r;
+        }
         function groupMemo(idx) {
             var root = find(idx), parts = [], m;
             var labs = labelOf[root] || [];
             for (m = 0; m < labs.length; m++) { parts.push("指示「" + labs[m] + "」"); }
             for (m = 0; m < n; m++) {
                 if (find(m) !== root) { continue; }
-                if (A[m].type === "FreeText" && akStr(A[m].contents)) { parts.push("指示「" + akStr(A[m].contents) + "」"); }
+                if (A[m].type === "FreeText" && akStr(A[m].contents)) { parts.push("指示「" + akStr(A[m].contents).replace(/[\r\n]+/g, " ").replace(/\s+$/, "") + "」"); }
             }
             for (m = 0; m < n; m++) {
                 if (find(m) === root && A[m].type === "Ink") { parts.push("（手書きあり）"); break; }
@@ -578,6 +632,7 @@
                 var r3 = (t === "Square" || t === "Circle") ? akCharsInRect(chars, a.page, a.rect)
                                                             : akCharsInQuads(chars, a.page, a.quads || []);
                 var cm = addRange("comment", a, r3, "", joinMemo(cont, rep, gm));
+                cm.labels = groupLabels(i);
                 if (!r3) {
                     // 文字のない所（アキなど）への印：その位置の前後の文字を手がかりにする
                     var p3 = akCaretPos(chars, a.page, rects[i]);
@@ -599,7 +654,7 @@
                 if (A[j].type === "Ink") { hasInk = true; hasAny = true; }
                 else if (!AK_LEADERS[A[j].type]) {
                     hasAny = true;
-                    if (akStr(A[j].contents)) { memo.push((A[j].type === "FreeText" ? "指示「" : "メモ「") + akStr(A[j].contents) + "」"); }
+                    if (akStr(A[j].contents)) { memo.push((A[j].type === "FreeText" ? "指示「" : "メモ「") + akStr(A[j].contents).replace(/[\r\n]+/g, " ").replace(/\s+$/, "") + "」"); }
                     if (replies[A[j].name]) { memo.push(replies[A[j].name]); }
                 }
             }
@@ -609,7 +664,7 @@
             seen[root2] = true;
             if (!hasAny) { continue; }   // 線だけのものは出さない
             var oth = { kind: "other", page: page + 1, O: "", N: "", L: "", R: "", memo: memo.join(" "),
-                        author: akStr(A[i].author), s: -1, e: -1 };
+                        author: akStr(A[i].author), s: -1, e: -1, labels: groupLabels(i) };
             var ptrs = pointersOf[root2] || [];
             for (j = 0; j < ptrs.length && oth.s < 0; j++) {
                 var ci = akNearestChar(chars, ptrs[j].page, ptrs[j].pt, 15);
@@ -822,6 +877,29 @@
         };
     }
 
+    // 赤字PDFの文字番号 → 修正後PDFの文字番号（変わらなかった文字だけ。変わった所は -1）
+    function akCharMap(chars, aChars) {
+        var bt = tokensWithPos(akJoin(chars, 0, chars.length - 1)), at = tokensWithPos(akJoin(aChars, 0, aChars.length - 1));
+        var ops = diffOps(bt.t, at.t), map = [], i, k;
+        for (i = 0; i < chars.length; i++) { map.push(-1); }
+        for (i = 0; i < ops.length; i++) {
+            var o = ops[i];
+            if (o[0] !== "=") { continue; }
+            for (k = 0; k < bt.t[o[1]].length; k++) { map[bt.pos[o[1]] + k] = at.pos[o[2]] + k; }
+        }
+        return map;
+    }
+    // 赤字の場所を、前後の変わらなかった文字から求める
+    function akMapLoc(map, ins, aLen) {
+        if (ins.s < 0) { return null; }
+        var i = ins.s - 1, j = Math.max(ins.e, ins.s - 1) + 1;
+        while (i >= 0 && map[i] < 0) { i--; }
+        while (j < map.length && map[j] < 0) { j++; }
+        var s = i >= 0 ? map[i] + 1 : 0, e = j < map.length ? map[j] : aLen;
+        if (e < s || e - s > 400) { return null; }
+        return { s: s, e: e };
+    }
+
     // 指示にない変更：前後の版の文字を比べ、どの赤字の位置にも当たらない変更（ページ送りで移っただけのものは除く）
     function akExtraChanges(chars, aChars, list) {
         var bStr = akJoin(chars, 0, chars.length - 1), aStr = akJoin(aChars, 0, aChars.length - 1);
@@ -899,13 +977,14 @@
             var aChars = akBuildChars(akReadWords(after, true), null);
             var T = akJoin(aChars, 0, aChars.length - 1);
 
-            var rd = akReadProof(doc, T);
+            var rd = akReadProof(doc, T, aChars);
             var chars = rd.chars, list = rd.list, i;
             var geo = akMakeGeo(chars, aChars);
+            var cmap = akCharMap(chars, aChars);
             var cnt = { ok: 0, ng: 0, chk: 0, skip: 0 };
             var marks = [], bad = [], good = [];
             for (i = 0; i < list.length; i++) {
-                var a = list[i], j = akJudge(a, T, geo);
+                var a = list[i], j = akJudge(a, T, geo, akMapLoc(cmap, a, aChars.length));
                 a.judge = j;
                 cnt[j.st]++;
                 if (j.st === "ok") { good.push(a); }
