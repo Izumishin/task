@@ -44,6 +44,8 @@
     }
     function akAlert(msg, icon) { app.alert({ cMsg: msg, cTitle: "赤字チェック", nIcon: icon === undefined ? 3 : icon }); }
 
+    var AK_VER = "12/21-3";
+
     // ---------- PDFから文字を取り出す ----------
     function akQuadBox(q) {
         var minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
@@ -1243,7 +1245,7 @@
                     (y.I ? '<ins>' + akEsc(y.I) + '</ins>' : '') + '<span class="ctx">' + akEsc(y.R) + '</span></td></tr>');
             }
             var body = '<h1>赤字の反映チェック</h1>' +
-                '<div class="meta">赤字PDF：' + akEsc(doc.documentFileName) + '　｜　修正後PDF：' + akEsc(afterName) + '　｜　作成：' + akNow() + '</div>' +
+                '<div class="meta">赤字PDF：' + akEsc(doc.documentFileName) + '　｜　修正後PDF：' + akEsc(afterName) + '　｜　作成：' + akNow() + '　｜　ツールの版：' + AK_VER + '</div>' +
                 '<div class="sum"><div class="card ok">○ 反映済み<b>' + cnt.ok + '</b></div><div class="card ng">× 未反映<b>' + cnt.ng + '</b></div>' +
                 '<div class="card chk">△ 要確認<b>' + cnt.chk + '</b></div><div class="card chk">指示にない変更<b>' + extra.length + '</b></div>' +
                 '<div class="card">判定しない（質問など）<b>' + cnt.skip + '</b></div></div>' +
@@ -1316,7 +1318,7 @@
             }
             var ng = textRows.length + mvRows.length + (bPages !== aPages ? 1 : 0);
             var body = '<h1>下版前チェック</h1>' +
-                '<div class="meta">責了PDF：' + akEsc(doc.documentFileName) + '　｜　下版PDF：' + akEsc(afterName) + '　｜　作成：' + akNow() + '</div>' +
+                '<div class="meta">責了PDF：' + akEsc(doc.documentFileName) + '　｜　下版PDF：' + akEsc(afterName) + '　｜　作成：' + akNow() + '　｜　ツールの版：' + AK_VER + '</div>' +
                 (ng ? '<div class="big ng">× NG：ノンブル以外の変化があります</div>' : '<div class="big ok">○ OK：数字以外の文字と位置は責了PDFと同じです</div>') +
                 (bPages !== aPages ? '<div class="big ng">ページ数が変わっています：' + bPages + ' → ' + aPages + '</div>' : '') +
                 '<div class="howto">数字（ノンブル）はわざと比較から外しています。ノンブルの正しさは台割と照合してください。<br>' +
@@ -1361,6 +1363,39 @@
         }
     });
 
+    // ---------- 調査用：Acrobat が読んだ単語と注釈を書き出す ----------
+    function AkajiCheck_dumpWords(doc) {
+        if (!doc) { akAlert("PDFを開いてから実行してください。"); return; }
+        var ans = app.response({ cQuestion: "書き出すページ番号を入れてください（例：6,15）", cTitle: "赤字チェック（調査用）", cDefault: "6,15" });
+        if (ans === null || ans === undefined) { return; }
+        var pages = String(ans).split(/[^0-9]+/), lines = [];
+        lines.push("file\t" + doc.documentFileName + "\tver\t" + AK_VER);
+        var annots = [];
+        try { doc.syncAnnotScan(); annots = doc.getAnnots() || []; } catch (e0) { }
+        for (var pi = 0; pi < pages.length; pi++) {
+            if (pages[pi] === "") { continue; }
+            var p = parseInt(pages[pi], 10) - 1;
+            if (p < 0 || p >= doc.numPages) { continue; }
+            lines.push("== page " + (p + 1) + " words " + doc.getPageNumWords(p));
+            for (var i = 0; i < doc.getPageNumWords(p); i++) {
+                var qq = doc.getPageNthWordQuads(p, i), qs = [];
+                for (var k = 0; k < qq.length; k++) {
+                    var b = akQuadBox([qq[k]]);
+                    qs.push([Math.round(b.x0), Math.round(b.y0), Math.round(b.x1), Math.round(b.y1)].join(","));
+                }
+                lines.push(i + "\t" + String(doc.getPageNthWord(p, i, false)) + "\t" + qq.length + "\t" + qs.join(" | "));
+            }
+            for (var a = 0; a < annots.length; a++) {
+                var an = annots[a];
+                if (an.page !== p || an.type === "Popup") { continue; }
+                var r = akNormRect(an.rect);
+                lines.push("annot\t" + an.type + "\t" + [Math.round(r[0]), Math.round(r[1]), Math.round(r[2]), Math.round(r[3])].join(",") +
+                    "\t" + akStr(an.contents).replace(/[\r\n]+/g, " / "));
+            }
+        }
+        akSaveAndOpen("akaji_words_" + akStamp() + ".txt", lines.join("\r\n"), false);
+    }
+
     // ---------- メニューとボタン ----------
     var akMenuError = "";
     try {
@@ -1369,6 +1404,8 @@
             cExec: "AkajiCheck_reflect(event.target);", cEnable: "event.rc = (event.target != null);" });
         app.addMenuItem({ cName: "AkajiCheckReflectDiag", cUser: "赤字の反映チェック（診断モード：時間を表示）", cParent: "AkajiCheckMenu",
             cExec: "AkajiCheck_reflectDiag(event.target);", cEnable: "event.rc = (event.target != null);" });
+        app.addMenuItem({ cName: "AkajiCheckDump", cUser: "調査用：単語と注釈を書き出す", cParent: "AkajiCheckMenu",
+            cExec: "AkajiCheck_dumpWords(event.target);", cEnable: "event.rc = (event.target != null);" });
         app.addMenuItem({ cName: "AkajiCheckKahan", cUser: "下版前チェック（責了PDFを開いて実行）", cParent: "AkajiCheckMenu",
             cExec: "AkajiCheck_kahan(event.target);", cEnable: "event.rc = (event.target != null);" });
         app.addMenuItem({ cName: "AkajiCheckExport", cUser: "赤字リストを書き出す（DTP用）", cParent: "AkajiCheckMenu",
