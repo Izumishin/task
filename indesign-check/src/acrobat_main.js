@@ -53,7 +53,7 @@
     }
     function akAlert(msg, icon) { app.alert({ cMsg: msg, cTitle: "赤字チェック", nIcon: icon === undefined ? 3 : icon }); }
 
-    var AK_VER = "12/21-7";
+    var AK_VER = "12/21-8";
 
     // ---------- PDFから文字を取り出す ----------
     function akQuadBox(q) {
@@ -1120,51 +1120,66 @@
     var AK_GRAM = 8;
     function akCharMap(chars, aChars) {
         var bs = akJoin(chars, 0, chars.length - 1), as = akJoin(aChars, 0, aChars.length - 1);
-        var n = bs.length, m = as.length, map = [], i, j;
+        var n = bs.length, m = as.length, map = [], i;
         for (i = 0; i < n; i++) { map.push(-1); }
-        // 8文字の並びの出現回数と位置
-        var cb = {}, ca = {}, g;
-        for (i = 0; i + AK_GRAM <= n; i++) { g = "#" + bs.substr(i, AK_GRAM); cb[g] = cb[g] ? -1 : i + 1; }
-        for (j = 0; j + AK_GRAM <= m; j++) { g = "#" + as.substr(j, AK_GRAM); ca[g] = ca[g] ? -1 : j + 1; }
-        var pi = [], pj = [];
-        for (i = 0; i + AK_GRAM <= n; i++) {
-            g = "#" + bs.substr(i, AK_GRAM);
-            if (cb[g] > 0 && ca[g] > 0) { pi.push(i); pj.push(ca[g] - 1); }
+        // 範囲 [i0,i1) と [j0,j1) で、両方に1回ずつしか出てこない g 文字の並びを目印にして対応づける
+        function anchors(i0, i1, j0, j1, g) {
+            var cb = {}, ca = {}, key, x, y;
+            for (x = i0; x + g <= i1; x++) { key = "#" + bs.substr(x, g); cb[key] = cb[key] ? -1 : x + 1; }
+            for (y = j0; y + g <= j1; y++) { key = "#" + as.substr(y, g); ca[key] = ca[key] ? -1 : y + 1; }
+            var pi = [], pj = [];
+            for (x = i0; x + g <= i1; x++) {
+                key = "#" + bs.substr(x, g);
+                if (cb[key] > 0 && ca[key] > 0) { pi.push(x); pj.push(ca[key] - 1); }
+            }
+            // 順番が入れ替わらない最長の並び（最長増加部分列）
+            var tails = [], tIdx = [], prev = [], k;
+            for (k = 0; k < pj.length; k++) {
+                var lo = 0, hi = tails.length;
+                while (lo < hi) { var mid = (lo + hi) >> 1; if (tails[mid] < pj[k]) { lo = mid + 1; } else { hi = mid; } }
+                tails[lo] = pj[k]; tIdx[lo] = k; prev[k] = lo > 0 ? tIdx[lo - 1] : -1;
+            }
+            var chain = [];
+            for (k = tails.length ? tIdx[tails.length - 1] : -1; k >= 0; k = prev[k]) { chain.push(k); }
+            chain.reverse();
+            var lastI = i0 - 1, lastJ = j0 - 1, got = 0;
+            for (var c = 0; c < chain.length; c++) {
+                var ii = pi[chain[c]], jj = pj[chain[c]];
+                for (var t = 0; t < g; t++) {
+                    x = ii + t; y = jj + t;
+                    if (x > lastI && y > lastJ && x < i1 && y < j1) { map[x] = y; lastI = x; lastJ = y; got++; }
+                }
+            }
+            return got;
         }
-        // 順番が入れ替わらない最長の並び（最長増加部分列）
-        var tails = [], tIdx = [], prev = [], k;
-        for (k = 0; k < pj.length; k++) {
-            var lo = 0, hi = tails.length;
-            while (lo < hi) { var mid = (lo + hi) >> 1; if (tails[mid] < pj[k]) { lo = mid + 1; } else { hi = mid; } }
-            tails[lo] = pj[k]; tIdx[lo] = k; prev[k] = lo > 0 ? tIdx[lo - 1] : -1;
-        }
-        var chain = [];
-        for (k = tails.length ? tIdx[tails.length - 1] : -1; k >= 0; k = prev[k]) { chain.push(k); }
-        chain.reverse();
-        // 目印の文字を対応づける
-        var lastI = -1, lastJ = -1;
-        for (var c = 0; c < chain.length; c++) {
-            var ii = pi[chain[c]], jj = pj[chain[c]];
-            for (var t = 0; t < AK_GRAM; t++) {
-                var x = ii + t, y = jj + t;
-                if (x > lastI && y > lastJ) { map[x] = y; lastI = x; lastJ = y; }
+        // 対応づいた文字の間（まだ対応していない所）ごとに fn を呼ぶ
+        function eachGap(i0, i1, j0, j1, fn) {
+            var bi = i0, aj = j0;
+            for (var x = i0; x <= i1; x++) {
+                if (x < i1 && map[x] < 0) { continue; }
+                var mj = x < i1 ? map[x] : j1;
+                if (x > bi && mj > aj) { fn(bi, x, aj, mj); }
+                bi = x + 1; aj = mj + 1;
             }
         }
-        // 目印と目印の間を細かく比べる
-        var bi = 0, aj = 0;
-        function gap(i0, i1, j0, j1) {
+        // 小さい範囲は1文字ずつ細かく比べる。大きい範囲は短い目印で区切り直してから比べる
+        var GRAMS = [8, 5, 3];
+        function align(i0, i1, j0, j1, level) {
             if (i1 <= i0 || j1 <= j0) { return; }
-            if ((i1 - i0) * (j1 - j0) > 4000000) { return; }   // 大きすぎる所は「変わった」とする
-            var ops = myers(bs.substring(i0, i1).split(""), as.substring(j0, j1).split(""), 300);
-            if (!ops) { return; }
-            for (var q = 0; q < ops.length; q++) { if (ops[q][0] === "=") { map[i0 + ops[q][1]] = j0 + ops[q][2]; } }
+            var area = (i1 - i0) * (j1 - j0);
+            if (area <= 160000) {
+                var ops = myers(bs.substring(i0, i1).split(""), as.substring(j0, j1).split(""), 200);
+                if (ops) {
+                    for (var q = 0; q < ops.length; q++) { if (ops[q][0] === "=") { map[i0 + ops[q][1]] = j0 + ops[q][2]; } }
+                }
+                return;
+            }
+            if (level >= GRAMS.length) { return; }   // 目印も見つからない大きな所は「変わった」とする
+            var got = anchors(i0, i1, j0, j1, GRAMS[level]);
+            if (!got) { align(i0, i1, j0, j1, level + 1); return; }
+            eachGap(i0, i1, j0, j1, function (a0, a1, b0, b1) { align(a0, a1, b0, b1, level + 1); });
         }
-        for (i = 0; i <= n; i++) {
-            if (i < n && map[i] < 0) { continue; }
-            var mj = i < n ? map[i] : m;
-            gap(bi, i, aj, mj);
-            bi = i + 1; aj = mj + 1;
-        }
+        align(0, n, 0, m, 0);
         return map;
     }
 
