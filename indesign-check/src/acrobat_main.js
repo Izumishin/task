@@ -96,14 +96,22 @@
                     if (raw === "") { continue; }
                     var w = { p: p, raw: raw };
                     if (withBoxes || trim) {
-                        var qb = akQuadBox(doc.getPageNthWordQuads(p, i));
+                        var qq = doc.getPageNthWordQuads(p, i);
+                        var qb = akQuadBox(qq);
                         // 仕上がりの外（スラグの日時など）は本文として見ない。
                         // ただし余白に書き込まれた指示文を探すため、位置つきのときは残しておく
                         if (akOutside(qb, trim)) {
                             if (!withBoxes) { continue; }
                             w.out = true;
                         }
-                        if (withBoxes) { w.b = qb; }
+                        if (withBoxes) {
+                            w.b = qb;
+                            // 行をまたぐ単語は四角が複数ある。行ごとの四角を覚えておく
+                            if (qq && qq.length > 1) {
+                                w.qs = [];
+                                for (var qi = 0; qi < qq.length; qi++) { w.qs.push(akQuadBox([qq[qi]])); }
+                            }
+                        }
                     }
                     words.push(w);
                 }
@@ -116,11 +124,40 @@
 
     // 単語から1文字ずつの配列を作る（akNorm 済み）。skip[単語番号] の単語は除く（ページに書き込まれた指示文）
     //   { c, p（0始まりのページ）, x0, y0, x1, y1, h（横組みなら true）}
+    // 行をまたぐ単語（四角が複数）を、行ごとの部分に分ける
+    function akSplitQuads(w) {
+        var qs = w.qs, raw = w.raw, len = raw.length, i;
+        if (!qs || qs.length < 2 || len < 2) { return [w]; }
+        var cap = [], tot = 0;
+        for (i = 0; i < qs.length; i++) {
+            var bw = qs[i].x1 - qs[i].x0, bh = qs[i].y1 - qs[i].y0;
+            var c = Math.max(0.5, Math.max(bw, bh) / Math.max(1, Math.min(bw, bh)));
+            cap.push(c); tot += c;
+        }
+        var out = [], pos = 0, acc = 0;
+        for (i = 0; i < qs.length; i++) {
+            acc += cap[i];
+            var end = (i === qs.length - 1) ? len : Math.max(pos + 1, Math.min(len - (qs.length - 1 - i), Math.round(len * acc / tot)));
+            if (end <= pos) { continue; }
+            out.push({ p: w.p, raw: raw.substring(pos, end), b: qs[i] });
+            pos = end;
+        }
+        return out.length ? out : [w];
+    }
+
     function akBuildChars(words, skip) {
         var chars = [];
         for (var wi = 0; wi < words.length; wi++) {
             if ((skip && skip[wi]) || words[wi].out) { continue; }
-            var w = words[wi], raw = w.raw, len = raw.length, b = w.b;
+            var parts = akSplitQuads(words[wi]);
+            for (var pi = 0; pi < parts.length; pi++) { akPushChars(chars, parts[pi], wi); }
+        }
+        return chars;
+    }
+
+    function akPushChars(chars, w, wi) {
+        {
+            var raw = w.raw, len = raw.length, b = w.b;
             var bw = b ? b.x1 - b.x0 : 0, bh = b ? b.y1 - b.y0 : 0;
             var horiz = !b || len < 2 || bw >= bh;
             // 半角文字は全角の半分の幅として、単語の幅を文字に割り振る
@@ -147,7 +184,6 @@
                 chars.push(ch);
             }
         }
-        return chars;
     }
 
     function akDocChars(doc, withBoxes) { return akBuildChars(akReadWords(doc, withBoxes), null); }

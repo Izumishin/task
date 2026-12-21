@@ -221,7 +221,7 @@
 
     // \u8AAC\u660E\u306E\u6587\uFF08\u300Cp.13\u3068\u540C\u3058\u3088\u3046\u306B\u300D\u306A\u3069\uFF09\u3067\u3001\u5165\u308C\u308B\u6587\u5B57\u3067\u306F\u306A\u3044\u3082\u306E
     function akIsExplain(s) {
-        return /\u3088\u3046\u306B|\u540C\u3058|\u5408\u308F\u305B|\u7D71\u4E00|\u53C2\u7167|\u63C3\u3048|\u305D\u308D\u3048|p\.|\u30DA\u30FC\u30B8|\u3068\u3059\u308B|\u306B\u3059\u308B|\u3057\u3066|\u306A\u306E\u3067|\u305F\u3081|\u5165\u308C\u308B|\u5909\u66F4|\u4FEE\u6B63/.test(String(s));
+        return /\u3088\u3046\u306B|\u540C\u3058|\u5408\u308F\u305B|\u7D71\u4E00|\u53C2\u7167|\u63C3\u3048|\u305D\u308D\u3048|p\.|\u30DA\u30FC\u30B8|\u3068\u3059\u308B|\u306B\u3059\u308B|\u3057\u3066|\u306A\u306E\u3067|\u306E\u3067|\u306A\u3063\u3066|\u305F\u3081|\u5165\u308C\u308B|\u5909\u66F4|\u4FEE\u6B63/.test(String(s));
     }
 
     // \u6307\u793A\u6587\u306E\u3046\u3061\u300C\u5165\u308C\u308B\u6587\u5B57\uFF08\u76F4\u3057\u305F\u5F8C\u306E\u6587\u5B57\uFF09\u300D\u3068\u307F\u306A\u305B\u308B\u3082\u306E\u3002\u77ED\u3044\u65B9\u304C\u9577\u3044\u65B9\u306B\u542B\u307E\u308C\u308B\u3068\u304D\u306F\u9577\u3044\u65B9\u3060\u3051
@@ -284,6 +284,12 @@
                 var f0 = akNorm(lm[1]), t0 = akNorm(lm[2]);
                 if (f0 && t0 && f0 !== t0) { r.swap = { from: f0, to: t0, fromName: "\u300C" + lm[1] + "\u300D", toName: "\u300C" + lm[2] + "\u300D", lit: true }; }
             }
+        }
+        // \u7F6E\u304D\u63DB\u3048\u524D\u306E\u6587\u5B57\u306F\u300C\u5165\u308C\u308B\u6587\u5B57\u300D\u3067\u306F\u306A\u3044
+        if (r.swap) {
+            var keep = [];
+            for (var ti = 0; ti < r.tokens.length; ti++) { if (r.tokens[ti] !== r.swap.from) { keep.push(r.tokens[ti]); } }
+            r.tokens = keep;
         }
         if (/\u30C4\u30E1|\u8A70\u3081|\u3064\u3081|\u30D9\u30BF/.test(m) && !r.del) { r.tsume = true; }
         if (/\u30A2\u30AD\u3092?\u5165\u308C|\u30A2\u30B1|\u7A7A\u3051|\u3042\u3051/.test(m)) { r.ake = true; }
@@ -545,14 +551,22 @@
                     if (raw === "") { continue; }
                     var w = { p: p, raw: raw };
                     if (withBoxes || trim) {
-                        var qb = akQuadBox(doc.getPageNthWordQuads(p, i));
+                        var qq = doc.getPageNthWordQuads(p, i);
+                        var qb = akQuadBox(qq);
                         // \u4ED5\u4E0A\u304C\u308A\u306E\u5916\uFF08\u30B9\u30E9\u30B0\u306E\u65E5\u6642\u306A\u3069\uFF09\u306F\u672C\u6587\u3068\u3057\u3066\u898B\u306A\u3044\u3002
                         // \u305F\u3060\u3057\u4F59\u767D\u306B\u66F8\u304D\u8FBC\u307E\u308C\u305F\u6307\u793A\u6587\u3092\u63A2\u3059\u305F\u3081\u3001\u4F4D\u7F6E\u3064\u304D\u306E\u3068\u304D\u306F\u6B8B\u3057\u3066\u304A\u304F
                         if (akOutside(qb, trim)) {
                             if (!withBoxes) { continue; }
                             w.out = true;
                         }
-                        if (withBoxes) { w.b = qb; }
+                        if (withBoxes) {
+                            w.b = qb;
+                            // \u884C\u3092\u307E\u305F\u3050\u5358\u8A9E\u306F\u56DB\u89D2\u304C\u8907\u6570\u3042\u308B\u3002\u884C\u3054\u3068\u306E\u56DB\u89D2\u3092\u899A\u3048\u3066\u304A\u304F
+                            if (qq && qq.length > 1) {
+                                w.qs = [];
+                                for (var qi = 0; qi < qq.length; qi++) { w.qs.push(akQuadBox([qq[qi]])); }
+                            }
+                        }
                     }
                     words.push(w);
                 }
@@ -565,11 +579,40 @@
 
     // \u5358\u8A9E\u304B\u30891\u6587\u5B57\u305A\u3064\u306E\u914D\u5217\u3092\u4F5C\u308B\uFF08akNorm \u6E08\u307F\uFF09\u3002skip[\u5358\u8A9E\u756A\u53F7] \u306E\u5358\u8A9E\u306F\u9664\u304F\uFF08\u30DA\u30FC\u30B8\u306B\u66F8\u304D\u8FBC\u307E\u308C\u305F\u6307\u793A\u6587\uFF09
     //   { c, p\uFF080\u59CB\u307E\u308A\u306E\u30DA\u30FC\u30B8\uFF09, x0, y0, x1, y1, h\uFF08\u6A2A\u7D44\u307F\u306A\u3089 true\uFF09}
+    // \u884C\u3092\u307E\u305F\u3050\u5358\u8A9E\uFF08\u56DB\u89D2\u304C\u8907\u6570\uFF09\u3092\u3001\u884C\u3054\u3068\u306E\u90E8\u5206\u306B\u5206\u3051\u308B
+    function akSplitQuads(w) {
+        var qs = w.qs, raw = w.raw, len = raw.length, i;
+        if (!qs || qs.length < 2 || len < 2) { return [w]; }
+        var cap = [], tot = 0;
+        for (i = 0; i < qs.length; i++) {
+            var bw = qs[i].x1 - qs[i].x0, bh = qs[i].y1 - qs[i].y0;
+            var c = Math.max(0.5, Math.max(bw, bh) / Math.max(1, Math.min(bw, bh)));
+            cap.push(c); tot += c;
+        }
+        var out = [], pos = 0, acc = 0;
+        for (i = 0; i < qs.length; i++) {
+            acc += cap[i];
+            var end = (i === qs.length - 1) ? len : Math.max(pos + 1, Math.min(len - (qs.length - 1 - i), Math.round(len * acc / tot)));
+            if (end <= pos) { continue; }
+            out.push({ p: w.p, raw: raw.substring(pos, end), b: qs[i] });
+            pos = end;
+        }
+        return out.length ? out : [w];
+    }
+
     function akBuildChars(words, skip) {
         var chars = [];
         for (var wi = 0; wi < words.length; wi++) {
             if ((skip && skip[wi]) || words[wi].out) { continue; }
-            var w = words[wi], raw = w.raw, len = raw.length, b = w.b;
+            var parts = akSplitQuads(words[wi]);
+            for (var pi = 0; pi < parts.length; pi++) { akPushChars(chars, parts[pi], wi); }
+        }
+        return chars;
+    }
+
+    function akPushChars(chars, w, wi) {
+        {
+            var raw = w.raw, len = raw.length, b = w.b;
             var bw = b ? b.x1 - b.x0 : 0, bh = b ? b.y1 - b.y0 : 0;
             var horiz = !b || len < 2 || bw >= bh;
             // \u534A\u89D2\u6587\u5B57\u306F\u5168\u89D2\u306E\u534A\u5206\u306E\u5E45\u3068\u3057\u3066\u3001\u5358\u8A9E\u306E\u5E45\u3092\u6587\u5B57\u306B\u5272\u308A\u632F\u308B
@@ -596,7 +639,6 @@
                 chars.push(ch);
             }
         }
-        return chars;
     }
 
     function akDocChars(doc, withBoxes) { return akBuildChars(akReadWords(doc, withBoxes), null); }

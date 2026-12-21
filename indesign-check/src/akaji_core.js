@@ -98,7 +98,7 @@
 
     // 説明の文（「p.13と同じように」など）で、入れる文字ではないもの
     function akIsExplain(s) {
-        return /ように|同じ|合わせ|統一|参照|揃え|そろえ|p\.|ページ|とする|にする|して|なので|ため|入れる|変更|修正/.test(String(s));
+        return /ように|同じ|合わせ|統一|参照|揃え|そろえ|p\.|ページ|とする|にする|して|なので|ので|なって|ため|入れる|変更|修正/.test(String(s));
     }
 
     // 指示文のうち「入れる文字（直した後の文字）」とみなせるもの。短い方が長い方に含まれるときは長い方だけ
@@ -161,6 +161,12 @@
                 var f0 = akNorm(lm[1]), t0 = akNorm(lm[2]);
                 if (f0 && t0 && f0 !== t0) { r.swap = { from: f0, to: t0, fromName: "「" + lm[1] + "」", toName: "「" + lm[2] + "」", lit: true }; }
             }
+        }
+        // 置き換え前の文字は「入れる文字」ではない
+        if (r.swap) {
+            var keep = [];
+            for (var ti = 0; ti < r.tokens.length; ti++) { if (r.tokens[ti] !== r.swap.from) { keep.push(r.tokens[ti]); } }
+            r.tokens = keep;
         }
         if (/ツメ|詰め|つめ|ベタ/.test(m) && !r.del) { r.tsume = true; }
         if (/アキを?入れ|アケ|空け|あけ/.test(m)) { r.ake = true; }
