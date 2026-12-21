@@ -44,7 +44,7 @@
     }
     function akAlert(msg, icon) { app.alert({ cMsg: msg, cTitle: "赤字チェック", nIcon: icon === undefined ? 3 : icon }); }
 
-    var AK_VER = "12/21-5";
+    var AK_VER = "12/21-6";
 
     // ---------- PDFから文字を取り出す ----------
     function akQuadBox(q) {
@@ -296,6 +296,15 @@
 
     function akBoxRect(b) { return [b.x0, b.y0, b.x1, b.y1]; }
 
+    function akSnapAnnot(a) {
+        var o = { type: akStr(a.type), page: a.page, rect: a.rect };
+        var keys = ["contents", "name", "inReplyTo", "intent", "author", "quads", "points", "vertices"];
+        for (var k = 0; k < keys.length; k++) {
+            try { o[keys[k]] = a[keys[k]]; } catch (e) { o[keys[k]] = undefined; }
+        }
+        return o;
+    }
+
     function akEnds(a) {
         try {
             if (a.type === "Line" && a.points && a.points.length >= 2) { return [a.points[0], a.points[1]]; }
@@ -374,7 +383,10 @@
     function akReadProof(doc, afterT, aChars) {
         var words = akReadWords(doc, true);
         doc.syncAnnotScan();
-        var all = doc.getAnnots() || [];
+        // 注釈の情報は最初に一度だけ読んで、ふつうのオブジェクトに写しておく
+        // （Acrobat の注釈オブジェクトは、読むたびに時間がかかるため）
+        var all0 = doc.getAnnots() || [], all = [];
+        for (var ai0 = 0; ai0 < all0.length; ai0++) { all.push(akSnapAnnot(all0[ai0])); }
         words = akDropAnnotWords(words, all);
         akLap("赤字PDFの読み込みが終わりました（単語 " + words.length + "）");
         akBusy("赤字（注釈と書き込み）を読み取っています…");
@@ -513,6 +525,9 @@
         var rowCache = {};
         function peekRow(wi) {
             if (rowCache[wi]) { return rowCache[wi]; }
+            return peekRow0(wi);
+        }
+        function peekRow0(wi) {
             var w = words[wi], h = w.b.y1 - w.b.y0, row = [wi], changed = true;
             var minX = w.b.x0, maxX = w.b.x1, pl = byPage[w.p], cands = [], pi, ci;
             // 同じ高さにある単語だけを候補にしてから、横につながるものを集める
@@ -525,19 +540,22 @@
                 if (Math.abs(vh - h) > 0.25 * Math.max(vh, h)) { continue; }
                 if (ov >= 0.5 * Math.min(h, vh)) { cands.push(x0); }
             }
-            var taken = {};
-            while (changed) {
-                changed = false;
-                for (ci = 0; ci < cands.length; ci++) {
-                    var x = cands[ci], v = words[x];
-                    if (taken[x]) { continue; }
-                    var gh = 1.2 * Math.min(h, v.b.y1 - v.b.y0);
-                    if (v.b.x0 <= maxX + gh && v.b.x1 >= minX - gh) {
-                        row.push(x); taken[x] = true; changed = true;
-                        if (v.b.x0 < minX) { minX = v.b.x0; }
-                        if (v.b.x1 > maxX) { maxX = v.b.x1; }
-                    }
-                }
+            // 左から順に並べ、起点から右へ・左へと、すき間が小さいあいだだけつなげる
+            cands.push(wi);
+            cands.sort(function (p, q) { return words[p].b.x0 - words[q].b.x0; });
+            var si0 = 0;
+            for (ci = 0; ci < cands.length; ci++) { if (cands[ci] === wi) { si0 = ci; break; } }
+            for (ci = si0 + 1; ci < cands.length; ci++) {
+                var vr = words[cands[ci]], ghr = 1.2 * Math.min(h, vr.b.y1 - vr.b.y0);
+                if (vr.b.x0 > maxX + ghr) { break; }
+                row.push(cands[ci]);
+                if (vr.b.x1 > maxX) { maxX = vr.b.x1; }
+            }
+            for (ci = si0 - 1; ci >= 0; ci--) {
+                var vl = words[cands[ci]], ghl = 1.2 * Math.min(h, vl.b.y1 - vl.b.y0);
+                if (vl.b.x1 < minX - ghl) { continue; }
+                row.push(cands[ci]);
+                if (vl.b.x0 < minX) { minX = vl.b.x0; }
             }
             row.sort(function (p, q) { return words[p].b.x0 - words[q].b.x0; });
             // 本文の行の横に、すき間をあけて書き込まれたメモ（余白の指示文）は別の行にする。
@@ -581,7 +599,12 @@
         // 修正後PDFにも同じ行があるか（true＝本文、false＝指示文、null＝分からない）
         function inAfter(wi) {
             if (!afterT) { return null; }
-            var row = peekRow(wi), t = "", r;
+            var row = peekRow(wi);
+            if (row.akIn === undefined) { row.akIn = inAfterRow(row); }
+            return row.akIn;
+        }
+        function inAfterRow(row) {
+            var t = "", r;
             if (keep) {
                 var kt = 0, kk = 0;
                 for (r = 0; r < row.length; r++) { var kw = keep[row[r]]; if (kw) { kt += kw.t; kk += kw.k; } }
@@ -681,14 +704,18 @@
                 var w4 = words[wi4];
                 if (skip[wi4] || w4.out) { continue; }
                 var wr = akBoxRect(w4.b), nearJ = -1, nearD = 1e9, al4 = annByPage[w4.p] || [];
+                var short4 = akNorm(w4.raw).length <= 12;
                 for (var ai4 = 0; ai4 < al4.length; ai4++) {
                     j = al4[ai4];
-                    var dd4 = akRectDist(wr, rects[j]);
+                    var rj = rects[j];
+                    // 明らかに遠いもの（上下にずれていて、近くもない）は計算しない
+                    if ((wr[1] - rj[3] > AK_LABEL || rj[1] - wr[3] > AK_LABEL) || wr[0] - rj[2] > 120 || rj[0] - wr[2] > 120) { continue; }
+                    var dd4 = akRectDist(wr, rj);
                     var band = Math.min(wr[3], rects[j][3]) - Math.max(wr[1], rects[j][1]) > 0 &&
-                               akNorm(w4.raw).length <= 12 && dd4 <= 120 && AK_MARKS[A[j].type];
+                               short4 && dd4 <= 120 && AK_MARKS[A[j].type];
                     if ((dd4 <= AK_LABEL || band) && dd4 < nearD) { nearD = dd4; nearJ = j; }
                 }
-                if (nearJ < 0 || insideMark(wi4) || inAfter(wi4) !== false || !isolated(wi4)) { continue; }
+                if (nearJ < 0 || inAfter(wi4) !== false || insideMark(wi4) || !isolated(wi4)) { continue; }
                 addLabel(find(nearJ), wi4);
             }
         }
