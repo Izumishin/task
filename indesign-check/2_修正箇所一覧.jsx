@@ -303,21 +303,21 @@
 
     // ---------- 差分計算（Myers法） ----------
     // a, b：配列または文字列。戻り値：[['=',i,j] / ['-',i] / ['+',j] ...]（前から順）
+    //   v は配列（k を off だけずらして入れる）。trace には各段階の必要な範囲だけを写す（軽くするため）
     function myers(a, b, maxD) {
         var n = a.length, m = b.length, max = n + m;
-        var v = { "1": 0 };
-        var trace = [];
-        var d, k, x, y, key;
+        var lim = Math.min(max, maxD) + 2, off = lim;
+        var v = [], trace = [], d, k, x, y, i;
+        for (i = 0; i < 2 * lim + 3; i++) { v.push(-1); }
+        v[off + 1] = 0;
         for (d = 0; d <= max; d++) {
             if (d > maxD) { return null; }
-            var copy = {};
-            for (key in v) { copy[key] = v[key]; }
-            trace.push(copy);
+            trace.push(v.slice(off - d - 1, off + d + 2));
             for (k = -d; k <= d; k += 2) {
-                if (k === -d || (k !== d && v[k - 1] < v[k + 1])) { x = v[k + 1]; } else { x = v[k - 1] + 1; }
+                if (k === -d || (k !== d && v[off + k - 1] < v[off + k + 1])) { x = v[off + k + 1]; } else { x = v[off + k - 1] + 1; }
                 y = x - k;
                 while (x < n && y < m && a[x] === b[y]) { x++; y++; }
-                v[k] = x;
+                v[off + k] = x;
                 if (x >= n && y >= m) { return backtrack(trace, n, m, d); }
             }
         }
@@ -328,10 +328,10 @@
         var ops = [];
         var x = n, y = m;
         for (var d = D; d >= 0; d--) {
-            var v = trace[d];
+            var v = trace[d], base = d + 1;   // v[k + base] が k の値
             var k = x - y;
-            var pk = (k === -d || (k !== d && v[k - 1] < v[k + 1])) ? k + 1 : k - 1;
-            var px = v[pk];
+            var pk = (k === -d || (k !== d && v[k - 1 + base] < v[k + 1 + base])) ? k + 1 : k - 1;
+            var px = v[pk + base];
             var py = px - pk;
             while (x > px && y > py) { ops.push(["=", x - 1, y - 1]); x--; y--; }
             if (d > 0) {

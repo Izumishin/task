@@ -17,6 +17,17 @@
     }
 
     // 処理中の表示（読み込みのあとの計算中も、止まっていないことが分かるように）
+    // 診断モード：段階ごとにかかった時間を表示する
+    var akDiag = false, akDiagT = 0;
+    function akLap(label) {
+        if (!akDiag) { return; }
+        var now = new Date().getTime();
+        var sec = akDiagT ? ((now - akDiagT) / 1000).toFixed(1) : "0";
+        akDiagT = now;
+        app.alert({ cTitle: "赤字チェック（診断）", nIcon: 3, cMsg: label + "\n（前の段階からの時間：" + sec + "秒）" });
+        akDiagT = new Date().getTime();
+    }
+
     var akBusyOn = false;
     function akBusy(text) {
         try {
@@ -281,11 +292,13 @@
     //   aChars：修正後PDFの文字（あれば、同じ場所に残っているかで見分ける）
     function akReadProof(doc, afterT, aChars) {
         var words = akReadWords(doc, true);
+        akLap("赤字PDFの読み込みが終わりました（単語 " + words.length + "）");
         akBusy("赤字（注釈と書き込み）を読み取っています…");
         // 単語ごとに、修正後PDFの同じ場所に残っている文字の割合
-        var keep = null;
+        var keep = null, pre = null, pmap = null;
         if (aChars) {
-            var pre = akBuildChars(words, null), pmap = akCharMap(pre, aChars), tot = {}, kept = {};
+            pre = akBuildChars(words, null); pmap = akCharMap(pre, aChars);
+            var tot = {}, kept = {};
             keep = {};
             for (var pc = 0; pc < pre.length; pc++) {
                 var wk = pre[pc].w;
@@ -293,6 +306,7 @@
                 if (pmap[pc] >= 0) { kept[wk] = (kept[wk] || 0) + 1; }
             }
             for (var wk2 in tot) { keep[wk2] = { t: tot[wk2], k: kept[wk2] || 0 }; }
+            akLap("赤字PDFと修正後PDFの比較が終わりました（文字 " + pre.length + " / " + aChars.length + "）");
         }
         doc.syncAnnotScan();
         var all = doc.getAnnots() || [];
@@ -570,8 +584,16 @@
             }
         }
 
+        akLap("引き出し線・指示文の読み取りが終わりました（注釈 " + n + "）");
         // ---- 本文の文字（指示文を除く）
         var chars = akBuildChars(words, skip);
+        // 本文の文字 → 修正後PDFの文字番号（比較は上の1回だけで済ませる）
+        var cmap = null;
+        if (pmap) {
+            cmap = [];
+            for (var pc2 = 0; pc2 < pre.length; pc2++) { if (!skip[pre[pc2].w]) { cmap.push(pmap[pc2]); } }
+            if (cmap.length !== chars.length) { cmap = null; }
+        }
         var list = [];
         function ctxL(pos) { return akJoin(chars, pos - AK_CTX, pos - 1); }
         function ctxR(pos) { return akJoin(chars, pos, pos + AK_CTX - 1); }
@@ -727,7 +749,7 @@
             return (ps - qs) || (p.seq - q.seq);
         });
         for (i = 0; i < list.length; i++) { list[i].no = i + 1; }
-        return { chars: chars, list: list, words: words };
+        return { chars: chars, list: list, words: words, cmap: cmap };
     }
 
     // ---------- HTML（日本語は文字参照にして文字化けを防ぐ） ----------
@@ -940,19 +962,17 @@
     }
 
     // 指示にない変更：前後の版の文字を比べ、どの赤字の位置にも当たらない変更（ページ送りで移っただけのものは除く）
-    function akExtraChanges(chars, aChars, list) {
-        var bStr = akJoin(chars, 0, chars.length - 1), aStr = akJoin(aChars, 0, aChars.length - 1);
-        var bt = tokensWithPos(bStr), at = tokensWithPos(aStr);
-        var hs = hunks(bt.t, at.t), xs = [], i, k;
-        for (i = 0; i < hs.length; i++) {
-            var h = hs[i], d = "", t = "";
-            for (k = 0; k < h.dels.length; k++) { d += bt.t[h.dels[k]]; }
-            for (k = 0; k < h.ins.length; k++) { t += at.t[h.ins[k]]; }
-            var bs = h.dels.length ? bt.pos[h.dels[0]] : (h.aPos < bt.pos.length ? bt.pos[h.aPos] : bStr.length);
-            var be = h.dels.length ? bt.pos[h.dels[h.dels.length - 1]] + bt.t[h.dels[h.dels.length - 1]].length - 1 : bs - 1;
-            var as = h.ins.length ? at.pos[h.ins[0]] : (h.bPos < at.pos.length ? at.pos[h.bPos] : aStr.length);
-            var ae = h.ins.length ? at.pos[h.ins[h.ins.length - 1]] + at.t[h.ins[h.ins.length - 1]].length - 1 : as - 1;
-            xs.push({ d: d, t: t, bs: bs, be: be, as: as, ae: ae });
+    //   map：赤字PDFの文字番号 → 修正後PDFの文字番号（akCharMap）
+    function akExtraChanges(chars, aChars, list, map) {
+        var xs = [], lastB = -1, lastA = -1, i, k;
+        for (i = 0; i <= chars.length; i++) {
+            var mi = i < chars.length ? map[i] : aChars.length;
+            if (mi < 0 || mi <= lastA) { continue; }
+            if (i > lastB + 1 || mi > lastA + 1) {
+                var bs = lastB + 1, be = i - 1, as = lastA + 1, ae = mi - 1;
+                xs.push({ d: be >= bs ? akJoin(chars, bs, be) : "", t: ae >= as ? akJoin(aChars, as, ae) : "", bs: bs, be: be, as: as, ae: ae });
+            }
+            lastB = i; lastA = mi;
         }
         // ページ送り：ある所で消えた文字が、別の所にそのまま増えている
         for (i = 0; i < xs.length; i++) {
@@ -1014,14 +1034,18 @@
             if (!after) { return; }
             var afterName = after.documentFileName;
             var t0 = new Date().getTime();
-            var aChars = akBuildChars(akReadWords(after, true), null);
+            akDiagT = new Date().getTime();
+            var aWords = akReadWords(after, true);
+            akLap("修正後PDFの読み込みが終わりました（単語 " + aWords.length + "）");
+            var aChars = akBuildChars(aWords, null);
             var T = akJoin(aChars, 0, aChars.length - 1);
 
             var rd = akReadProof(doc, T, aChars);
             akBusy("赤字を判定しています…");
             var chars = rd.chars, list = rd.list, i;
             var geo = akMakeGeo(chars, aChars);
-            var cmap = akCharMap(chars, aChars);
+            var cmap = rd.cmap || akCharMap(chars, aChars);
+            akLap("赤字 " + list.length + " 件を読み取りました");
             var cnt = { ok: 0, ng: 0, chk: 0, skip: 0 };
             var marks = [], bad = [], good = [];
             for (i = 0; i < list.length; i++) {
@@ -1043,7 +1067,9 @@
                           j.note + (a.memo ? "\n" + akClip(a.memo, 80) : "") });
             }
             akBusy("指示にない変更を探しています…");
-            var extra = akExtraChanges(chars, aChars, list);
+            akLap("赤字の判定が終わりました");
+            var extra = akExtraChanges(chars, aChars, list, cmap);
+            akLap("指示にない変更の確認が終わりました（" + extra.length + "件）");
             akBusy("修正後のPDFに枠を付けています…");
             for (i = 0; i < extra.length; i++) {
                 var x = extra[i];
@@ -1052,6 +1078,7 @@
             }
             var made = akMark(after, marks);
             akIdle();
+            akLap("枠を付けました（" + made + "個）");
             try { after.bringToFront(); } catch (eb) {}
             var sec = Math.round((new Date().getTime() - t0) / 1000);
 
@@ -1191,6 +1218,8 @@
         app.addSubMenu({ cName: "AkajiCheckMenu", cUser: "赤字チェック", cParent: "Edit" });
         app.addMenuItem({ cName: "AkajiCheckReflect", cUser: "赤字の反映チェック（赤字PDFを開いて実行）", cParent: "AkajiCheckMenu",
             cExec: "AkajiCheck_reflect(event.target);", cEnable: "event.rc = (event.target != null);" });
+        app.addMenuItem({ cName: "AkajiCheckReflectDiag", cUser: "赤字の反映チェック（診断モード：時間を表示）", cParent: "AkajiCheckMenu",
+            cExec: "akDiag = true; try { AkajiCheck_reflect(event.target); } finally { akDiag = false; }", cEnable: "event.rc = (event.target != null);" });
         app.addMenuItem({ cName: "AkajiCheckKahan", cUser: "下版前チェック（責了PDFを開いて実行）", cParent: "AkajiCheckMenu",
             cExec: "AkajiCheck_kahan(event.target);", cEnable: "event.rc = (event.target != null);" });
         app.addMenuItem({ cName: "AkajiCheckExport", cUser: "赤字リストを書き出す（DTP用）", cParent: "AkajiCheckMenu",
