@@ -222,6 +222,11 @@
             function g(name) { return geo ? geo(name, ins, loc) : null; }
             if (rule.delChars) {
                 var hb = akCountIn(pw, rule.delChars), ha = akCountIn(aw, rule.delChars);
+                if (hb === 0) {
+                    // 線の先が隣の行にずれていても見つかるよう、前後8文字まで広げる
+                    hb = akCountIn(L.substr(Math.max(0, L.length - 8)) + O + R.substr(0, 8), rule.delChars);
+                    ha = akCountIn(T.substring(Math.max(0, loc.s - 8), loc.e + 8), rule.delChars);
+                }
                 put(hb === 0 ? null : ha < hb, "トル", "「" + rule.delChars + "」が残っている");
             } else if (rule.del) { put(O === "" ? null : after.indexOf(O) < 0, "トル", "トルになっていない"); }
             if (rule.kata || rule.maru) {

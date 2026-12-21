@@ -326,9 +326,39 @@
         return ox >= 0.5 * Math.min(a.x1 - a.x0, b.x1 - b.x0);
     }
 
+    // テキストボックス・スタンプの中の文字は、Acrobat ではページの単語としても読めてしまう。
+    // 本文ではないので取り除く（指示文は注釈の内容から読む）
+    function akDropAnnotWords(words, annots) {
+        var boxes = {}, any = false, i;
+        for (i = 0; i < annots.length; i++) {
+            var t = annots[i].type;
+            if (t !== "FreeText" && t !== "Stamp") { continue; }
+            var r = akNormRect(annots[i].rect);
+            (boxes[annots[i].page] = boxes[annots[i].page] || []).push(r);
+            any = true;
+        }
+        if (!any) { return words; }
+        var out = [];
+        for (i = 0; i < words.length; i++) {
+            var w = words[i], bl = boxes[w.p], inside = false;
+            if (bl && w.b) {
+                var cx = (w.b.x0 + w.b.x1) / 2, cy = (w.b.y0 + w.b.y1) / 2;
+                for (var j = 0; j < bl.length; j++) {
+                    var r2 = bl[j];
+                    if (cx >= r2[0] - 2 && cx <= r2[2] + 2 && cy >= r2[1] - 2 && cy <= r2[3] + 2) { inside = true; break; }
+                }
+            }
+            if (!inside) { out.push(w); }
+        }
+        return out;
+    }
+
     //   aChars：修正後PDFの文字（あれば、同じ場所に残っているかで見分ける）
     function akReadProof(doc, afterT, aChars) {
         var words = akReadWords(doc, true);
+        doc.syncAnnotScan();
+        var all = doc.getAnnots() || [];
+        words = akDropAnnotWords(words, all);
         akLap("赤字PDFの読み込みが終わりました（単語 " + words.length + "）");
         akBusy("赤字（注釈と書き込み）を読み取っています…");
         // 単語ごとに、修正後PDFの同じ場所に残っている文字の割合
@@ -345,8 +375,6 @@
             for (var wk2 in tot) { keep[wk2] = { t: tot[wk2], k: kept[wk2] || 0 }; }
             akLap("赤字PDFと修正後PDFの比較が終わりました（文字 " + pre.length + " / " + aChars.length + "）");
         }
-        doc.syncAnnotScan();
-        var all = doc.getAnnots() || [];
         var A = [], byName = {}, i, j, k, a;
         for (i = 0; i < all.length; i++) {
             if (all[i].type === "Popup") { continue; }
