@@ -44,7 +44,7 @@
     }
     function akAlert(msg, icon) { app.alert({ cMsg: msg, cTitle: "赤字チェック", nIcon: icon === undefined ? 3 : icon }); }
 
-    var AK_VER = "12/21-4";
+    var AK_VER = "12/21-5";
 
     // ---------- PDFから文字を取り出す ----------
     function akQuadBox(q) {
@@ -1142,9 +1142,11 @@
         }
         // ページ送り：ある所で消えた文字が、別の所にそのまま増えている
         for (i = 0; i < xs.length; i++) {
-            if (xs[i].d.length < 2) { continue; }
+            if (xs[i].d === "") { continue; }
             for (k = 0; k < xs.length; k++) {
                 if (k === i || xs[k].t === "" || xs[k].tMoved) { continue; }
+                // 1文字だけのものは、すぐ近く（ページの変わり目など）に移ったときだけ
+                if (xs[i].d.length < 2 && Math.abs(xs[k].as - xs[i].as) > 80) { continue; }
                 // ノンブル（数字）の位置だけ違うものも、移っただけとみなす
                 if (xs[k].t === xs[i].d || xs[k].t.replace(/[0-9]/g, "") === xs[i].d.replace(/[0-9]/g, "")) {
                     xs[i].dMoved = true; xs[k].tMoved = true; break;
