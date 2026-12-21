@@ -555,25 +555,28 @@
                     var raw = String(doc.getPageNthWord(p, i, false));
                     if (raw === "") { continue; }
                     var w = { p: p, raw: raw };
-                    if (withBoxes || trim) {
-                        var qq = doc.getPageNthWordQuads(p, i);
-                        var qb = akQuadBox(qq);
+                    if (!(withBoxes || trim)) { words.push(w); continue; }
+                    var qq = doc.getPageNthWordQuads(p, i);
+                    w.b = akQuadBox(qq);
+                    // \u56DB\u89D2\u304C\u8907\u6570\u3042\u308B\u5358\u8A9E\uFF08\u884C\u3092\u307E\u305F\u3050\u5358\u8A9E\u3084\u3001\u96E2\u308C\u305F\u66F8\u304D\u8FBC\u307F\u3068\u3064\u306A\u304C\u3063\u305F\u5358\u8A9E\uFF09\u306F\u3001
+                    // \u56DB\u89D2\u3054\u3068\u306E\u5225\u306E\u5358\u8A9E\u306B\u5206\u3051\u308B
+                    var parts = [w];
+                    if (qq && qq.length > 1) {
+                        w.qs = [];
+                        for (var qi = 0; qi < qq.length; qi++) { w.qs.push(akQuadBox([qq[qi]])); }
+                        parts = akSplitQuads(w);
+                    }
+                    for (var pi = 0; pi < parts.length; pi++) {
+                        var wp = { p: p, raw: parts[pi].raw, b: parts[pi].b };
                         // \u4ED5\u4E0A\u304C\u308A\u306E\u5916\uFF08\u30B9\u30E9\u30B0\u306E\u65E5\u6642\u306A\u3069\uFF09\u306F\u672C\u6587\u3068\u3057\u3066\u898B\u306A\u3044\u3002
                         // \u305F\u3060\u3057\u4F59\u767D\u306B\u66F8\u304D\u8FBC\u307E\u308C\u305F\u6307\u793A\u6587\u3092\u63A2\u3059\u305F\u3081\u3001\u4F4D\u7F6E\u3064\u304D\u306E\u3068\u304D\u306F\u6B8B\u3057\u3066\u304A\u304F
-                        if (akOutside(qb, trim)) {
+                        if (akOutside(wp.b, trim)) {
                             if (!withBoxes) { continue; }
-                            w.out = true;
+                            wp.out = true;
                         }
-                        if (withBoxes) {
-                            w.b = qb;
-                            // \u884C\u3092\u307E\u305F\u3050\u5358\u8A9E\u306F\u56DB\u89D2\u304C\u8907\u6570\u3042\u308B\u3002\u884C\u3054\u3068\u306E\u56DB\u89D2\u3092\u899A\u3048\u3066\u304A\u304F
-                            if (qq && qq.length > 1) {
-                                w.qs = [];
-                                for (var qi = 0; qi < qq.length; qi++) { w.qs.push(akQuadBox([qq[qi]])); }
-                            }
-                        }
+                        if (!withBoxes) { delete wp.b; }
+                        words.push(wp);
                     }
-                    words.push(w);
                 }
             }
         } finally {
@@ -588,21 +591,33 @@
     function akSplitQuads(w) {
         var qs = w.qs, raw = w.raw, len = raw.length, i;
         if (!qs || qs.length < 2 || len < 2) { return [w]; }
-        var cap = [], tot = 0;
+        // \u56DB\u89D2\u3054\u3068\u306E\u304A\u3088\u305D\u306E\u6587\u5B57\u6570\uFF08\u9577\u3044\u8FBA \u00F7 \u77ED\u3044\u8FBA\uFF09\u3002\u7AEF\u6570\u306F\u4E00\u756A\u5927\u304D\u3044\u56DB\u89D2\u3067\u8ABF\u6574\u3059\u308B
+        // \u6A2A\u7D44\u307F\u304B\u7E26\u7D44\u307F\u304B\u306F\u3001\u3044\u3061\u3070\u3093\u9577\u3044\u56DB\u89D2\u3067\u6C7A\u3081\u308B\uFF081\u6587\u5B57\u3060\u3051\u306E\u56DB\u89D2\u3067\u306F\u6C7A\u3081\u3089\u308C\u306A\u3044\u305F\u3081\uFF09
+        var est = [], tot = 0, big = 0, horiz = true, longest = -1;
+        for (i = 0; i < qs.length; i++) {
+            var lw = qs[i].x1 - qs[i].x0, lh = qs[i].y1 - qs[i].y0, ll = Math.max(lw, lh);
+            if (ll > longest) { longest = ll; horiz = lw >= lh; }
+        }
         for (i = 0; i < qs.length; i++) {
             var bw = qs[i].x1 - qs[i].x0, bh = qs[i].y1 - qs[i].y0;
-            var c = Math.max(0.5, Math.max(bw, bh) / Math.max(1, Math.min(bw, bh)));
-            cap.push(c); tot += c;
+            var c = Math.max(0.5, horiz ? bw / Math.max(1, bh) : bh / Math.max(1, bw));
+            est.push(c); tot += c;
+            if (c > est[big]) { big = i; }
         }
-        var out = [], pos = 0, acc = 0;
+        var cnt = [], used = 0;
         for (i = 0; i < qs.length; i++) {
-            acc += cap[i];
-            var end = (i === qs.length - 1) ? len : Math.max(pos + 1, Math.min(len - (qs.length - 1 - i), Math.round(len * acc / tot)));
-            if (end <= pos) { continue; }
-            out.push({ p: w.p, raw: raw.substring(pos, end), b: qs[i] });
-            pos = end;
+            if (i === big) { cnt.push(0); continue; }
+            var k = Math.max(1, Math.round(est[i] * len / tot));
+            cnt.push(k); used += k;
         }
-        return out.length ? out : [w];
+        cnt[big] = len - used;
+        if (cnt[big] < 1) { return [w]; }
+        var out = [], pos = 0;
+        for (i = 0; i < qs.length; i++) {
+            out.push({ p: w.p, raw: raw.substr(pos, cnt[i]), b: qs[i] });
+            pos += cnt[i];
+        }
+        return out;
     }
 
     function akBuildChars(words, skip) {
