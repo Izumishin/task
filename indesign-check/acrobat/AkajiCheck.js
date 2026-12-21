@@ -473,6 +473,7 @@
         var now = new Date().getTime();
         var sec = akDiagT ? ((now - akDiagT) / 1000).toFixed(1) : "0";
         akDiagT = now;
+        try { console.println("[\u8D64\u5B57\u30C1\u30A7\u30C3\u30AF\u8A3A\u65AD] " + label + " " + sec + "s"); } catch (ec) {}
         app.alert({ cTitle: "\u8D64\u5B57\u30C1\u30A7\u30C3\u30AF\uFF08\u8A3A\u65AD\uFF09", nIcon: 3, cMsg: label + "\n\uFF08\u524D\u306E\u6BB5\u968E\u304B\u3089\u306E\u6642\u9593\uFF1A" + sec + "\u79D2\uFF09" });
         akDiagT = new Date().getTime();
     }
@@ -1403,17 +1404,59 @@
     }
 
     // \u8D64\u5B57PDF\u306E\u6587\u5B57\u756A\u53F7 \u2192 \u4FEE\u6B63\u5F8CPDF\u306E\u6587\u5B57\u756A\u53F7\uFF08\u5909\u308F\u3089\u306A\u304B\u3063\u305F\u6587\u5B57\u3060\u3051\u3002\u5909\u308F\u3063\u305F\u6240\u306F -1\uFF09
+    //   \u9577\u3044\u6587\u66F8\u3067\u3082\u91CD\u304F\u306A\u3089\u306A\u3044\u3088\u3046\u306B\u3001\u4E21\u65B9\u306B1\u56DE\u305A\u3064\u3057\u304B\u51FA\u3066\u3053\u306A\u30448\u6587\u5B57\u3092\u300C\u76EE\u5370\u300D\u306B\u3057\u3066\u5148\u306B\u5BFE\u5FDC\u3065\u3051\u3001
+    //   \u76EE\u5370\u3068\u76EE\u5370\u306E\u9593\u3060\u3051\u3092\u7D30\u304B\u304F\u6BD4\u3079\u308B
+    var AK_GRAM = 8;
     function akCharMap(chars, aChars) {
-        var bt = tokensWithPos(akJoin(chars, 0, chars.length - 1)), at = tokensWithPos(akJoin(aChars, 0, aChars.length - 1));
-        var ops = diffOps(bt.t, at.t), map = [], i, k;
-        for (i = 0; i < chars.length; i++) { map.push(-1); }
-        for (i = 0; i < ops.length; i++) {
-            var o = ops[i];
-            if (o[0] !== "=") { continue; }
-            for (k = 0; k < bt.t[o[1]].length; k++) { map[bt.pos[o[1]] + k] = at.pos[o[2]] + k; }
+        var bs = akJoin(chars, 0, chars.length - 1), as = akJoin(aChars, 0, aChars.length - 1);
+        var n = bs.length, m = as.length, map = [], i, j;
+        for (i = 0; i < n; i++) { map.push(-1); }
+        // 8\u6587\u5B57\u306E\u4E26\u3073\u306E\u51FA\u73FE\u56DE\u6570\u3068\u4F4D\u7F6E
+        var cb = {}, ca = {}, g;
+        for (i = 0; i + AK_GRAM <= n; i++) { g = "#" + bs.substr(i, AK_GRAM); cb[g] = cb[g] ? -1 : i + 1; }
+        for (j = 0; j + AK_GRAM <= m; j++) { g = "#" + as.substr(j, AK_GRAM); ca[g] = ca[g] ? -1 : j + 1; }
+        var pi = [], pj = [];
+        for (i = 0; i + AK_GRAM <= n; i++) {
+            g = "#" + bs.substr(i, AK_GRAM);
+            if (cb[g] > 0 && ca[g] > 0) { pi.push(i); pj.push(ca[g] - 1); }
+        }
+        // \u9806\u756A\u304C\u5165\u308C\u66FF\u308F\u3089\u306A\u3044\u6700\u9577\u306E\u4E26\u3073\uFF08\u6700\u9577\u5897\u52A0\u90E8\u5206\u5217\uFF09
+        var tails = [], tIdx = [], prev = [], k;
+        for (k = 0; k < pj.length; k++) {
+            var lo = 0, hi = tails.length;
+            while (lo < hi) { var mid = (lo + hi) >> 1; if (tails[mid] < pj[k]) { lo = mid + 1; } else { hi = mid; } }
+            tails[lo] = pj[k]; tIdx[lo] = k; prev[k] = lo > 0 ? tIdx[lo - 1] : -1;
+        }
+        var chain = [];
+        for (k = tails.length ? tIdx[tails.length - 1] : -1; k >= 0; k = prev[k]) { chain.push(k); }
+        chain.reverse();
+        // \u76EE\u5370\u306E\u6587\u5B57\u3092\u5BFE\u5FDC\u3065\u3051\u308B
+        var lastI = -1, lastJ = -1;
+        for (var c = 0; c < chain.length; c++) {
+            var ii = pi[chain[c]], jj = pj[chain[c]];
+            for (var t = 0; t < AK_GRAM; t++) {
+                var x = ii + t, y = jj + t;
+                if (x > lastI && y > lastJ) { map[x] = y; lastI = x; lastJ = y; }
+            }
+        }
+        // \u76EE\u5370\u3068\u76EE\u5370\u306E\u9593\u3092\u7D30\u304B\u304F\u6BD4\u3079\u308B
+        var bi = 0, aj = 0;
+        function gap(i0, i1, j0, j1) {
+            if (i1 <= i0 || j1 <= j0) { return; }
+            if ((i1 - i0) * (j1 - j0) > 4000000) { return; }   // \u5927\u304D\u3059\u304E\u308B\u6240\u306F\u300C\u5909\u308F\u3063\u305F\u300D\u3068\u3059\u308B
+            var ops = myers(bs.substring(i0, i1).split(""), as.substring(j0, j1).split(""), 300);
+            if (!ops) { return; }
+            for (var q = 0; q < ops.length; q++) { if (ops[q][0] === "=") { map[i0 + ops[q][1]] = j0 + ops[q][2]; } }
+        }
+        for (i = 0; i <= n; i++) {
+            if (i < n && map[i] < 0) { continue; }
+            var mj = i < n ? map[i] : m;
+            gap(bi, i, aj, mj);
+            bi = i + 1; aj = mj + 1;
         }
         return map;
     }
+
     // \u8D64\u5B57\u306E\u5834\u6240\u3092\u3001\u524D\u5F8C\u306E\u5909\u308F\u3089\u306A\u304B\u3063\u305F\u6587\u5B57\u304B\u3089\u6C42\u3081\u308B
     function akMapLoc(map, ins, aLen) {
         if (ins.s < 0) { return null; }
@@ -1443,7 +1486,10 @@
             if (xs[i].d.length < 2) { continue; }
             for (k = 0; k < xs.length; k++) {
                 if (k === i || xs[k].t === "" || xs[k].tMoved) { continue; }
-                if (xs[k].t === xs[i].d) { xs[i].dMoved = true; xs[k].tMoved = true; break; }
+                // \u30CE\u30F3\u30D6\u30EB\uFF08\u6570\u5B57\uFF09\u306E\u4F4D\u7F6E\u3060\u3051\u9055\u3046\u3082\u306E\u3082\u3001\u79FB\u3063\u305F\u3060\u3051\u3068\u307F\u306A\u3059
+                if (xs[k].t === xs[i].d || xs[k].t.replace(/[0-9]/g, "") === xs[i].d.replace(/[0-9]/g, "")) {
+                    xs[i].dMoved = true; xs[k].tMoved = true; break;
+                }
             }
         }
         var extra = [];
@@ -1585,6 +1631,12 @@
         }
     });
 
+    // \u8A3A\u65AD\u30E2\u30FC\u30C9\uFF08\u6BB5\u968E\u3054\u3068\u306B\u304B\u304B\u3063\u305F\u6642\u9593\u3092\u8868\u793A\uFF09
+    function AkajiCheck_reflectDiag(doc) {
+        akDiag = true; akDiagT = 0;
+        try { AkajiCheck_reflect(doc); } finally { akDiag = false; }
+    }
+
     // ================================================================
     //  \u6A5F\u80FD2\uFF1A\u4E0B\u7248\u524D\u30C1\u30A7\u30C3\u30AF\uFF08\u7DE8\u96C6\u5074\uFF09
     //  \u8CAC\u4E86PDF\u3092\u958B\u3044\u305F\u72B6\u614B\u3067\u5B9F\u884C \u2192 \u4E0B\u7248PDF\u3092\u9078\u3076
@@ -1686,7 +1738,7 @@
         app.addMenuItem({ cName: "AkajiCheckReflect", cUser: "\u8D64\u5B57\u306E\u53CD\u6620\u30C1\u30A7\u30C3\u30AF\uFF08\u8D64\u5B57PDF\u3092\u958B\u3044\u3066\u5B9F\u884C\uFF09", cParent: "AkajiCheckMenu",
             cExec: "AkajiCheck_reflect(event.target);", cEnable: "event.rc = (event.target != null);" });
         app.addMenuItem({ cName: "AkajiCheckReflectDiag", cUser: "\u8D64\u5B57\u306E\u53CD\u6620\u30C1\u30A7\u30C3\u30AF\uFF08\u8A3A\u65AD\u30E2\u30FC\u30C9\uFF1A\u6642\u9593\u3092\u8868\u793A\uFF09", cParent: "AkajiCheckMenu",
-            cExec: "akDiag = true; try { AkajiCheck_reflect(event.target); } finally { akDiag = false; }", cEnable: "event.rc = (event.target != null);" });
+            cExec: "AkajiCheck_reflectDiag(event.target);", cEnable: "event.rc = (event.target != null);" });
         app.addMenuItem({ cName: "AkajiCheckKahan", cUser: "\u4E0B\u7248\u524D\u30C1\u30A7\u30C3\u30AF\uFF08\u8CAC\u4E86PDF\u3092\u958B\u3044\u3066\u5B9F\u884C\uFF09", cParent: "AkajiCheckMenu",
             cExec: "AkajiCheck_kahan(event.target);", cEnable: "event.rc = (event.target != null);" });
         app.addMenuItem({ cName: "AkajiCheckExport", cUser: "\u8D64\u5B57\u30EA\u30B9\u30C8\u3092\u66F8\u304D\u51FA\u3059\uFF08DTP\u7528\uFF09", cParent: "AkajiCheckMenu",

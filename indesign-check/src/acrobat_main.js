@@ -24,6 +24,7 @@
         var now = new Date().getTime();
         var sec = akDiagT ? ((now - akDiagT) / 1000).toFixed(1) : "0";
         akDiagT = now;
+        try { console.println("[赤字チェック診断] " + label + " " + sec + "s"); } catch (ec) {}
         app.alert({ cTitle: "赤字チェック（診断）", nIcon: 3, cMsg: label + "\n（前の段階からの時間：" + sec + "秒）" });
         akDiagT = new Date().getTime();
     }
@@ -954,17 +955,59 @@
     }
 
     // 赤字PDFの文字番号 → 修正後PDFの文字番号（変わらなかった文字だけ。変わった所は -1）
+    //   長い文書でも重くならないように、両方に1回ずつしか出てこない8文字を「目印」にして先に対応づけ、
+    //   目印と目印の間だけを細かく比べる
+    var AK_GRAM = 8;
     function akCharMap(chars, aChars) {
-        var bt = tokensWithPos(akJoin(chars, 0, chars.length - 1)), at = tokensWithPos(akJoin(aChars, 0, aChars.length - 1));
-        var ops = diffOps(bt.t, at.t), map = [], i, k;
-        for (i = 0; i < chars.length; i++) { map.push(-1); }
-        for (i = 0; i < ops.length; i++) {
-            var o = ops[i];
-            if (o[0] !== "=") { continue; }
-            for (k = 0; k < bt.t[o[1]].length; k++) { map[bt.pos[o[1]] + k] = at.pos[o[2]] + k; }
+        var bs = akJoin(chars, 0, chars.length - 1), as = akJoin(aChars, 0, aChars.length - 1);
+        var n = bs.length, m = as.length, map = [], i, j;
+        for (i = 0; i < n; i++) { map.push(-1); }
+        // 8文字の並びの出現回数と位置
+        var cb = {}, ca = {}, g;
+        for (i = 0; i + AK_GRAM <= n; i++) { g = "#" + bs.substr(i, AK_GRAM); cb[g] = cb[g] ? -1 : i + 1; }
+        for (j = 0; j + AK_GRAM <= m; j++) { g = "#" + as.substr(j, AK_GRAM); ca[g] = ca[g] ? -1 : j + 1; }
+        var pi = [], pj = [];
+        for (i = 0; i + AK_GRAM <= n; i++) {
+            g = "#" + bs.substr(i, AK_GRAM);
+            if (cb[g] > 0 && ca[g] > 0) { pi.push(i); pj.push(ca[g] - 1); }
+        }
+        // 順番が入れ替わらない最長の並び（最長増加部分列）
+        var tails = [], tIdx = [], prev = [], k;
+        for (k = 0; k < pj.length; k++) {
+            var lo = 0, hi = tails.length;
+            while (lo < hi) { var mid = (lo + hi) >> 1; if (tails[mid] < pj[k]) { lo = mid + 1; } else { hi = mid; } }
+            tails[lo] = pj[k]; tIdx[lo] = k; prev[k] = lo > 0 ? tIdx[lo - 1] : -1;
+        }
+        var chain = [];
+        for (k = tails.length ? tIdx[tails.length - 1] : -1; k >= 0; k = prev[k]) { chain.push(k); }
+        chain.reverse();
+        // 目印の文字を対応づける
+        var lastI = -1, lastJ = -1;
+        for (var c = 0; c < chain.length; c++) {
+            var ii = pi[chain[c]], jj = pj[chain[c]];
+            for (var t = 0; t < AK_GRAM; t++) {
+                var x = ii + t, y = jj + t;
+                if (x > lastI && y > lastJ) { map[x] = y; lastI = x; lastJ = y; }
+            }
+        }
+        // 目印と目印の間を細かく比べる
+        var bi = 0, aj = 0;
+        function gap(i0, i1, j0, j1) {
+            if (i1 <= i0 || j1 <= j0) { return; }
+            if ((i1 - i0) * (j1 - j0) > 4000000) { return; }   // 大きすぎる所は「変わった」とする
+            var ops = myers(bs.substring(i0, i1).split(""), as.substring(j0, j1).split(""), 300);
+            if (!ops) { return; }
+            for (var q = 0; q < ops.length; q++) { if (ops[q][0] === "=") { map[i0 + ops[q][1]] = j0 + ops[q][2]; } }
+        }
+        for (i = 0; i <= n; i++) {
+            if (i < n && map[i] < 0) { continue; }
+            var mj = i < n ? map[i] : m;
+            gap(bi, i, aj, mj);
+            bi = i + 1; aj = mj + 1;
         }
         return map;
     }
+
     // 赤字の場所を、前後の変わらなかった文字から求める
     function akMapLoc(map, ins, aLen) {
         if (ins.s < 0) { return null; }
@@ -994,7 +1037,10 @@
             if (xs[i].d.length < 2) { continue; }
             for (k = 0; k < xs.length; k++) {
                 if (k === i || xs[k].t === "" || xs[k].tMoved) { continue; }
-                if (xs[k].t === xs[i].d) { xs[i].dMoved = true; xs[k].tMoved = true; break; }
+                // ノンブル（数字）の位置だけ違うものも、移っただけとみなす
+                if (xs[k].t === xs[i].d || xs[k].t.replace(/[0-9]/g, "") === xs[i].d.replace(/[0-9]/g, "")) {
+                    xs[i].dMoved = true; xs[k].tMoved = true; break;
+                }
             }
         }
         var extra = [];
@@ -1136,6 +1182,12 @@
         }
     });
 
+    // 診断モード（段階ごとにかかった時間を表示）
+    function AkajiCheck_reflectDiag(doc) {
+        akDiag = true; akDiagT = 0;
+        try { AkajiCheck_reflect(doc); } finally { akDiag = false; }
+    }
+
     // ================================================================
     //  機能2：下版前チェック（編集側）
     //  責了PDFを開いた状態で実行 → 下版PDFを選ぶ
@@ -1237,7 +1289,7 @@
         app.addMenuItem({ cName: "AkajiCheckReflect", cUser: "赤字の反映チェック（赤字PDFを開いて実行）", cParent: "AkajiCheckMenu",
             cExec: "AkajiCheck_reflect(event.target);", cEnable: "event.rc = (event.target != null);" });
         app.addMenuItem({ cName: "AkajiCheckReflectDiag", cUser: "赤字の反映チェック（診断モード：時間を表示）", cParent: "AkajiCheckMenu",
-            cExec: "akDiag = true; try { AkajiCheck_reflect(event.target); } finally { akDiag = false; }", cEnable: "event.rc = (event.target != null);" });
+            cExec: "AkajiCheck_reflectDiag(event.target);", cEnable: "event.rc = (event.target != null);" });
         app.addMenuItem({ cName: "AkajiCheckKahan", cUser: "下版前チェック（責了PDFを開いて実行）", cParent: "AkajiCheckMenu",
             cExec: "AkajiCheck_kahan(event.target);", cEnable: "event.rc = (event.target != null);" });
         app.addMenuItem({ cName: "AkajiCheckExport", cUser: "赤字リストを書き出す（DTP用）", cParent: "AkajiCheckMenu",
