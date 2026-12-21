@@ -53,7 +53,7 @@
     }
     function akAlert(msg, icon) { app.alert({ cMsg: msg, cTitle: "赤字チェック", nIcon: icon === undefined ? 3 : icon }); }
 
-    var AK_VER = "12/21-8";
+    var AK_VER = "12/21-9";
 
     // ---------- PDFから文字を取り出す ----------
     function akQuadBox(q) {
@@ -415,7 +415,9 @@
         // 単語ごとに、修正後PDFの同じ場所に残っている文字の割合
         var keep = null, pre = null, pmap = null;
         if (aChars) {
-            pre = akBuildChars(words, null); pmap = akCharMap(pre, aChars);
+            pre = akBuildChars(words, null);
+            akLap("3a. 比較の準備（文字にする）");
+            pmap = akCharMap(pre, aChars);
             var tot = {}, kept = {};
             keep = {};
             for (var pc = 0; pc < pre.length; pc++) {
@@ -1122,6 +1124,8 @@
         var bs = akJoin(chars, 0, chars.length - 1), as = akJoin(aChars, 0, aChars.length - 1);
         var n = bs.length, m = as.length, map = [], i;
         for (i = 0; i < n; i++) { map.push(-1); }
+        var stM = 0, stArea = 0, stMax = 0, stAnc = 0;
+        akLap("3b. 文字をつなげる");
         // 範囲 [i0,i1) と [j0,j1) で、両方に1回ずつしか出てこない g 文字の並びを目印にして対応づける
         function anchors(i0, i1, j0, j1, g) {
             var cb = {}, ca = {}, key, x, y;
@@ -1168,6 +1172,7 @@
             if (i1 <= i0 || j1 <= j0) { return; }
             var area = (i1 - i0) * (j1 - j0);
             if (area <= 160000) {
+                stM++; stArea += area; if (area > stMax) { stMax = area; }
                 var ops = myers(bs.substring(i0, i1).split(""), as.substring(j0, j1).split(""), 200);
                 if (ops) {
                     for (var q = 0; q < ops.length; q++) { if (ops[q][0] === "=") { map[i0 + ops[q][1]] = j0 + ops[q][2]; } }
@@ -1176,10 +1181,13 @@
             }
             if (level >= GRAMS.length) { return; }   // 目印も見つからない大きな所は「変わった」とする
             var got = anchors(i0, i1, j0, j1, GRAMS[level]);
+            stAnc++;
+            if (level === 0) { akLap("3c. 目印さがし（目印の文字 " + got + "）"); }
             if (!got) { align(i0, i1, j0, j1, level + 1); return; }
             eachGap(i0, i1, j0, j1, function (a0, a1, b0, b1) { align(a0, a1, b0, b1, level + 1); });
         }
         align(0, n, 0, m, 0);
+        akLap("3d. 細かい比較（" + stM + "回・合計 " + stArea + "・最大 " + stMax + "・目印さがし " + stAnc + "回）");
         return map;
     }
 

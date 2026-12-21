@@ -513,7 +513,7 @@
     }
     function akAlert(msg, icon) { app.alert({ cMsg: msg, cTitle: "\u8D64\u5B57\u30C1\u30A7\u30C3\u30AF", nIcon: icon === undefined ? 3 : icon }); }
 
-    var AK_VER = "12/21-8";
+    var AK_VER = "12/21-9";
 
     // ---------- PDF\u304B\u3089\u6587\u5B57\u3092\u53D6\u308A\u51FA\u3059 ----------
     function akQuadBox(q) {
@@ -875,7 +875,9 @@
         // \u5358\u8A9E\u3054\u3068\u306B\u3001\u4FEE\u6B63\u5F8CPDF\u306E\u540C\u3058\u5834\u6240\u306B\u6B8B\u3063\u3066\u3044\u308B\u6587\u5B57\u306E\u5272\u5408
         var keep = null, pre = null, pmap = null;
         if (aChars) {
-            pre = akBuildChars(words, null); pmap = akCharMap(pre, aChars);
+            pre = akBuildChars(words, null);
+            akLap("3a. \u6BD4\u8F03\u306E\u6E96\u5099\uFF08\u6587\u5B57\u306B\u3059\u308B\uFF09");
+            pmap = akCharMap(pre, aChars);
             var tot = {}, kept = {};
             keep = {};
             for (var pc = 0; pc < pre.length; pc++) {
@@ -1582,6 +1584,8 @@
         var bs = akJoin(chars, 0, chars.length - 1), as = akJoin(aChars, 0, aChars.length - 1);
         var n = bs.length, m = as.length, map = [], i;
         for (i = 0; i < n; i++) { map.push(-1); }
+        var stM = 0, stArea = 0, stMax = 0, stAnc = 0;
+        akLap("3b. \u6587\u5B57\u3092\u3064\u306A\u3052\u308B");
         // \u7BC4\u56F2 [i0,i1) \u3068 [j0,j1) \u3067\u3001\u4E21\u65B9\u306B1\u56DE\u305A\u3064\u3057\u304B\u51FA\u3066\u3053\u306A\u3044 g \u6587\u5B57\u306E\u4E26\u3073\u3092\u76EE\u5370\u306B\u3057\u3066\u5BFE\u5FDC\u3065\u3051\u308B
         function anchors(i0, i1, j0, j1, g) {
             var cb = {}, ca = {}, key, x, y;
@@ -1628,6 +1632,7 @@
             if (i1 <= i0 || j1 <= j0) { return; }
             var area = (i1 - i0) * (j1 - j0);
             if (area <= 160000) {
+                stM++; stArea += area; if (area > stMax) { stMax = area; }
                 var ops = myers(bs.substring(i0, i1).split(""), as.substring(j0, j1).split(""), 200);
                 if (ops) {
                     for (var q = 0; q < ops.length; q++) { if (ops[q][0] === "=") { map[i0 + ops[q][1]] = j0 + ops[q][2]; } }
@@ -1636,10 +1641,13 @@
             }
             if (level >= GRAMS.length) { return; }   // \u76EE\u5370\u3082\u898B\u3064\u304B\u3089\u306A\u3044\u5927\u304D\u306A\u6240\u306F\u300C\u5909\u308F\u3063\u305F\u300D\u3068\u3059\u308B
             var got = anchors(i0, i1, j0, j1, GRAMS[level]);
+            stAnc++;
+            if (level === 0) { akLap("3c. \u76EE\u5370\u3055\u304C\u3057\uFF08\u76EE\u5370\u306E\u6587\u5B57 " + got + "\uFF09"); }
             if (!got) { align(i0, i1, j0, j1, level + 1); return; }
             eachGap(i0, i1, j0, j1, function (a0, a1, b0, b1) { align(a0, a1, b0, b1, level + 1); });
         }
         align(0, n, 0, m, 0);
+        akLap("3d. \u7D30\u304B\u3044\u6BD4\u8F03\uFF08" + stM + "\u56DE\u30FB\u5408\u8A08 " + stArea + "\u30FB\u6700\u5927 " + stMax + "\u30FB\u76EE\u5370\u3055\u304C\u3057 " + stAnc + "\u56DE\uFF09");
         return map;
     }
 
