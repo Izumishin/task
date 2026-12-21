@@ -44,7 +44,7 @@
     }
     function akAlert(msg, icon) { app.alert({ cMsg: msg, cTitle: "赤字チェック", nIcon: icon === undefined ? 3 : icon }); }
 
-    var AK_VER = "12/21-3";
+    var AK_VER = "12/21-4";
 
     // ---------- PDFから文字を取り出す ----------
     function akQuadBox(q) {
@@ -540,6 +540,33 @@
                 }
             }
             row.sort(function (p, q) { return words[p].b.x0 - words[q].b.x0; });
+            // 本文の行の横に、すき間をあけて書き込まれたメモ（余白の指示文）は別の行にする。
+            //   すき間で区切り、修正後PDFに残る部分と残らない部分が分かれるときだけ分ける
+            var segs = [[row[0]]];
+            for (ci = 1; ci < row.length; ci++) {
+                var pw0 = words[row[ci - 1]], cw0 = words[row[ci]];
+                var hh = Math.min(pw0.b.y1 - pw0.b.y0, cw0.b.y1 - cw0.b.y0);
+                if (keep && cw0.b.x0 - pw0.b.x1 > 0.6 * hh) { segs.push([]); }
+                segs[segs.length - 1].push(row[ci]);
+            }
+            if (segs.length > 1) {
+                var cls = function (sg) {
+                    var kt = 0, kk = 0;
+                    for (var si = 0; si < sg.length; si++) { var kw = keep[sg[si]]; if (kw) { kt += kw.t; kk += kw.k; } }
+                    if (kt < 2) { return "?"; }
+                    return kk >= 0.6 * kt ? "k" : (kk <= 0.3 * kt ? "n" : "?");
+                };
+                var out = [segs[0]], oc = cls(segs[0]);
+                for (ci = 1; ci < segs.length; ci++) {
+                    var c2 = cls(segs[ci]);
+                    if ((oc === "k" && c2 === "n") || (oc === "n" && c2 === "k")) { out.push(segs[ci]); oc = c2; }
+                    else { out[out.length - 1] = out[out.length - 1].concat(segs[ci]); if (oc === "?") { oc = c2; } }
+                }
+                for (ci = 0; ci < out.length; ci++) {
+                    for (var cj = 0; cj < out[ci].length; cj++) { rowCache[out[ci][cj]] = out[ci]; }
+                }
+                return rowCache[wi];
+            }
             for (ci = 0; ci < row.length; ci++) { rowCache[row[ci]] = row; }
             return row;
         }

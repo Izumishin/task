@@ -504,7 +504,7 @@
     }
     function akAlert(msg, icon) { app.alert({ cMsg: msg, cTitle: "\u8D64\u5B57\u30C1\u30A7\u30C3\u30AF", nIcon: icon === undefined ? 3 : icon }); }
 
-    var AK_VER = "12/21-3";
+    var AK_VER = "12/21-4";
 
     // ---------- PDF\u304B\u3089\u6587\u5B57\u3092\u53D6\u308A\u51FA\u3059 ----------
     function akQuadBox(q) {
@@ -1000,6 +1000,33 @@
                 }
             }
             row.sort(function (p, q) { return words[p].b.x0 - words[q].b.x0; });
+            // \u672C\u6587\u306E\u884C\u306E\u6A2A\u306B\u3001\u3059\u304D\u9593\u3092\u3042\u3051\u3066\u66F8\u304D\u8FBC\u307E\u308C\u305F\u30E1\u30E2\uFF08\u4F59\u767D\u306E\u6307\u793A\u6587\uFF09\u306F\u5225\u306E\u884C\u306B\u3059\u308B\u3002
+            //   \u3059\u304D\u9593\u3067\u533A\u5207\u308A\u3001\u4FEE\u6B63\u5F8CPDF\u306B\u6B8B\u308B\u90E8\u5206\u3068\u6B8B\u3089\u306A\u3044\u90E8\u5206\u304C\u5206\u304B\u308C\u308B\u3068\u304D\u3060\u3051\u5206\u3051\u308B
+            var segs = [[row[0]]];
+            for (ci = 1; ci < row.length; ci++) {
+                var pw0 = words[row[ci - 1]], cw0 = words[row[ci]];
+                var hh = Math.min(pw0.b.y1 - pw0.b.y0, cw0.b.y1 - cw0.b.y0);
+                if (keep && cw0.b.x0 - pw0.b.x1 > 0.6 * hh) { segs.push([]); }
+                segs[segs.length - 1].push(row[ci]);
+            }
+            if (segs.length > 1) {
+                var cls = function (sg) {
+                    var kt = 0, kk = 0;
+                    for (var si = 0; si < sg.length; si++) { var kw = keep[sg[si]]; if (kw) { kt += kw.t; kk += kw.k; } }
+                    if (kt < 2) { return "?"; }
+                    return kk >= 0.6 * kt ? "k" : (kk <= 0.3 * kt ? "n" : "?");
+                };
+                var out = [segs[0]], oc = cls(segs[0]);
+                for (ci = 1; ci < segs.length; ci++) {
+                    var c2 = cls(segs[ci]);
+                    if ((oc === "k" && c2 === "n") || (oc === "n" && c2 === "k")) { out.push(segs[ci]); oc = c2; }
+                    else { out[out.length - 1] = out[out.length - 1].concat(segs[ci]); if (oc === "?") { oc = c2; } }
+                }
+                for (ci = 0; ci < out.length; ci++) {
+                    for (var cj = 0; cj < out[ci].length; cj++) { rowCache[out[ci][cj]] = out[ci]; }
+                }
+                return rowCache[wi];
+            }
             for (ci = 0; ci < row.length; ci++) { rowCache[row[ci]] = row; }
             return row;
         }
