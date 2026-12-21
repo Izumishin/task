@@ -53,7 +53,7 @@
     }
     function akAlert(msg, icon) { app.alert({ cMsg: msg, cTitle: "赤字チェック", nIcon: icon === undefined ? 3 : icon }); }
 
-    var AK_VER = "12/21-9";
+    var AK_VER = "12/21-10";
 
     // ---------- PDFから文字を取り出す ----------
     function akQuadBox(q) {
@@ -1128,14 +1128,39 @@
         akLap("3b. 文字をつなげる");
         // 範囲 [i0,i1) と [j0,j1) で、両方に1回ずつしか出てこない g 文字の並びを目印にして対応づける
         function anchors(i0, i1, j0, j1, g) {
-            var cb = {}, ca = {}, key, x, y;
-            for (x = i0; x + g <= i1; x++) { key = "#" + bs.substr(x, g); cb[key] = cb[key] ? -1 : x + 1; }
-            for (y = j0; y + g <= j1; y++) { key = "#" + as.substr(y, g); ca[key] = ca[key] ? -1 : y + 1; }
-            var pi = [], pj = [];
-            for (x = i0; x + g <= i1; x++) {
-                key = "#" + bs.substr(x, g);
-                if (cb[key] > 0 && ca[key] > 0) { pi.push(x); pj.push(ca[key] - 1); }
+            var x, y;
+            // 文字の並びを数（ハッシュ）にして並べ替え、同じ並びどうしを集める
+            // （文字列をキーにした表は、Acrobat ではとても遅くなるため使わない）
+            var ent = [];
+            function hashAt(str, p0) {
+                var h = 0;
+                for (var t = 0; t < g; t++) { h = (h * 31 + str.charCodeAt(p0 + t)) % 1000003; }
+                return h;
             }
+            for (x = i0; x + g <= i1; x++) { ent.push([hashAt(bs, x), 0, x]); }
+            for (y = j0; y + g <= j1; y++) { ent.push([hashAt(as, y), 1, y]); }
+            ent.sort(function (p, q) { return (p[0] - q[0]) || (p[1] - q[1]) || (p[2] - q[2]); });
+            var pairs = [], e0 = 0;
+            while (e0 < ent.length) {
+                var e1 = e0 + 1;
+                while (e1 < ent.length && ent[e1][0] === ent[e0][0]) { e1++; }
+                // 同じハッシュの中で、本当に同じ並びかを確かめる
+                var strs = [], cnt = [];
+                for (var e = e0; e < e1; e++) {
+                    var sv = (ent[e][1] ? as : bs).substr(ent[e][2], g), f = -1;
+                    for (var u = 0; u < strs.length; u++) { if (strs[u] === sv) { f = u; break; } }
+                    if (f < 0) { f = strs.length; strs.push(sv); cnt.push([0, 0, -1, -1]); }
+                    var cc = cnt[f];
+                    cc[ent[e][1]]++; cc[2 + ent[e][1]] = ent[e][2];
+                }
+                for (var v = 0; v < cnt.length; v++) {
+                    if (cnt[v][0] === 1 && cnt[v][1] === 1) { pairs.push([cnt[v][2], cnt[v][3]]); }
+                }
+                e0 = e1;
+            }
+            pairs.sort(function (p, q) { return p[0] - q[0]; });
+            var pi = [], pj = [];
+            for (x = 0; x < pairs.length; x++) { pi.push(pairs[x][0]); pj.push(pairs[x][1]); }
             // 順番が入れ替わらない最長の並び（最長増加部分列）
             var tails = [], tIdx = [], prev = [], k;
             for (k = 0; k < pj.length; k++) {

@@ -513,7 +513,7 @@
     }
     function akAlert(msg, icon) { app.alert({ cMsg: msg, cTitle: "\u8D64\u5B57\u30C1\u30A7\u30C3\u30AF", nIcon: icon === undefined ? 3 : icon }); }
 
-    var AK_VER = "12/21-9";
+    var AK_VER = "12/21-10";
 
     // ---------- PDF\u304B\u3089\u6587\u5B57\u3092\u53D6\u308A\u51FA\u3059 ----------
     function akQuadBox(q) {
@@ -1588,14 +1588,39 @@
         akLap("3b. \u6587\u5B57\u3092\u3064\u306A\u3052\u308B");
         // \u7BC4\u56F2 [i0,i1) \u3068 [j0,j1) \u3067\u3001\u4E21\u65B9\u306B1\u56DE\u305A\u3064\u3057\u304B\u51FA\u3066\u3053\u306A\u3044 g \u6587\u5B57\u306E\u4E26\u3073\u3092\u76EE\u5370\u306B\u3057\u3066\u5BFE\u5FDC\u3065\u3051\u308B
         function anchors(i0, i1, j0, j1, g) {
-            var cb = {}, ca = {}, key, x, y;
-            for (x = i0; x + g <= i1; x++) { key = "#" + bs.substr(x, g); cb[key] = cb[key] ? -1 : x + 1; }
-            for (y = j0; y + g <= j1; y++) { key = "#" + as.substr(y, g); ca[key] = ca[key] ? -1 : y + 1; }
-            var pi = [], pj = [];
-            for (x = i0; x + g <= i1; x++) {
-                key = "#" + bs.substr(x, g);
-                if (cb[key] > 0 && ca[key] > 0) { pi.push(x); pj.push(ca[key] - 1); }
+            var x, y;
+            // \u6587\u5B57\u306E\u4E26\u3073\u3092\u6570\uFF08\u30CF\u30C3\u30B7\u30E5\uFF09\u306B\u3057\u3066\u4E26\u3079\u66FF\u3048\u3001\u540C\u3058\u4E26\u3073\u3069\u3046\u3057\u3092\u96C6\u3081\u308B
+            // \uFF08\u6587\u5B57\u5217\u3092\u30AD\u30FC\u306B\u3057\u305F\u8868\u306F\u3001Acrobat \u3067\u306F\u3068\u3066\u3082\u9045\u304F\u306A\u308B\u305F\u3081\u4F7F\u308F\u306A\u3044\uFF09
+            var ent = [];
+            function hashAt(str, p0) {
+                var h = 0;
+                for (var t = 0; t < g; t++) { h = (h * 31 + str.charCodeAt(p0 + t)) % 1000003; }
+                return h;
             }
+            for (x = i0; x + g <= i1; x++) { ent.push([hashAt(bs, x), 0, x]); }
+            for (y = j0; y + g <= j1; y++) { ent.push([hashAt(as, y), 1, y]); }
+            ent.sort(function (p, q) { return (p[0] - q[0]) || (p[1] - q[1]) || (p[2] - q[2]); });
+            var pairs = [], e0 = 0;
+            while (e0 < ent.length) {
+                var e1 = e0 + 1;
+                while (e1 < ent.length && ent[e1][0] === ent[e0][0]) { e1++; }
+                // \u540C\u3058\u30CF\u30C3\u30B7\u30E5\u306E\u4E2D\u3067\u3001\u672C\u5F53\u306B\u540C\u3058\u4E26\u3073\u304B\u3092\u78BA\u304B\u3081\u308B
+                var strs = [], cnt = [];
+                for (var e = e0; e < e1; e++) {
+                    var sv = (ent[e][1] ? as : bs).substr(ent[e][2], g), f = -1;
+                    for (var u = 0; u < strs.length; u++) { if (strs[u] === sv) { f = u; break; } }
+                    if (f < 0) { f = strs.length; strs.push(sv); cnt.push([0, 0, -1, -1]); }
+                    var cc = cnt[f];
+                    cc[ent[e][1]]++; cc[2 + ent[e][1]] = ent[e][2];
+                }
+                for (var v = 0; v < cnt.length; v++) {
+                    if (cnt[v][0] === 1 && cnt[v][1] === 1) { pairs.push([cnt[v][2], cnt[v][3]]); }
+                }
+                e0 = e1;
+            }
+            pairs.sort(function (p, q) { return p[0] - q[0]; });
+            var pi = [], pj = [];
+            for (x = 0; x < pairs.length; x++) { pi.push(pairs[x][0]); pj.push(pairs[x][1]); }
             // \u9806\u756A\u304C\u5165\u308C\u66FF\u308F\u3089\u306A\u3044\u6700\u9577\u306E\u4E26\u3073\uFF08\u6700\u9577\u5897\u52A0\u90E8\u5206\u5217\uFF09
             var tails = [], tIdx = [], prev = [], k;
             for (k = 0; k < pj.length; k++) {
