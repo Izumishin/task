@@ -478,15 +478,24 @@
 
     // \u51E6\u7406\u4E2D\u306E\u8868\u793A\uFF08\u8AAD\u307F\u8FBC\u307F\u306E\u3042\u3068\u306E\u8A08\u7B97\u4E2D\u3082\u3001\u6B62\u307E\u3063\u3066\u3044\u306A\u3044\u3053\u3068\u304C\u5206\u304B\u308B\u3088\u3046\u306B\uFF09
     // \u8A3A\u65AD\u30E2\u30FC\u30C9\uFF1A\u6BB5\u968E\u3054\u3068\u306B\u304B\u304B\u3063\u305F\u6642\u9593\u3092\u8868\u793A\u3059\u308B
-    var akDiag = false, akDiagT = 0;
+    var akDiag = false, akDiagT = 0, akDiagLog = [], akDiagSum = 0, akDiagT0 = 0;
+    // \u6BB5\u968E\u3054\u3068\u306E\u6642\u9593\u306F\u8A18\u9332\u3060\u3051\u3057\u3066\u304A\u304D\u3001\u6700\u5F8C\u306B\u307E\u3068\u3081\u3066\u8868\u793A\u3059\u308B\uFF08\u9014\u4E2D\u3067\u6B62\u307E\u3063\u305F\u3068\u304D\u306E\u305F\u3081\u306B\u30B3\u30F3\u30BD\u30FC\u30EB\u306B\u3082\u51FA\u3059\uFF09
     function akLap(label) {
         if (!akDiag) { return; }
         var now = new Date().getTime();
-        var sec = akDiagT ? ((now - akDiagT) / 1000).toFixed(1) : "0";
+        if (!akDiagT) { akDiagT = now; }
+        if (!akDiagT0) { akDiagT0 = akDiagT; }
+        var sec = ((now - akDiagT) / 1000).toFixed(1);
         akDiagT = now;
+        akDiagSum += (now - (akDiagT0 || now)); akDiagT0 = now;
+        akDiagLog.push(label + "\uFF1A" + sec + "\u79D2");
         try { console.println("[\u8D64\u5B57\u30C1\u30A7\u30C3\u30AF\u8A3A\u65AD] " + label + " " + sec + "s"); } catch (ec) {}
-        app.alert({ cTitle: "\u8D64\u5B57\u30C1\u30A7\u30C3\u30AF\uFF08\u8A3A\u65AD\uFF09", nIcon: 3, cMsg: label + "\n\uFF08\u524D\u306E\u6BB5\u968E\u304B\u3089\u306E\u6642\u9593\uFF1A" + sec + "\u79D2\uFF09" });
-        akDiagT = new Date().getTime();
+    }
+    function akDiagShow() {
+        if (!akDiag || !akDiagLog.length) { return; }
+        var tot = (akDiagSum / 1000).toFixed(1);
+        app.alert({ cTitle: "\u8D64\u5B57\u30C1\u30A7\u30C3\u30AF\uFF08\u8A3A\u65AD\uFF09", nIcon: 3, cMsg: "\u304B\u304B\u3063\u305F\u6642\u9593\uFF08\u7248 " + AK_VER + "\uFF09\n\n" +
+            akDiagLog.join("\n") + "\n\n\u5408\u8A08\uFF1A" + tot + "\u79D2\n\n\u3053\u306E\u753B\u9762\u306E\u30B9\u30AF\u30EA\u30FC\u30F3\u30B7\u30E7\u30C3\u30C8\u3092\u9001\u3063\u3066\u304F\u3060\u3055\u3044\u3002" });
     }
 
     var akBusyOn = false;
@@ -504,7 +513,7 @@
     }
     function akAlert(msg, icon) { app.alert({ cMsg: msg, cTitle: "\u8D64\u5B57\u30C1\u30A7\u30C3\u30AF", nIcon: icon === undefined ? 3 : icon }); }
 
-    var AK_VER = "12/21-6";
+    var AK_VER = "12/21-7";
 
     // ---------- PDF\u304B\u3089\u6587\u5B57\u3092\u53D6\u308A\u51FA\u3059 ----------
     function akQuadBox(q) {
@@ -690,11 +699,24 @@
     }
 
     // ---------- \u6CE8\u91C8\uFF08\u8D64\u5B57\uFF09\u3092\u8AAD\u307F\u53D6\u308B ----------
+    // \u305D\u306E\u30DA\u30FC\u30B8\u306E\u6587\u5B57\u306E\u7BC4\u56F2 [\u6700\u521D, \u6700\u5F8C+1]\uFF08\u6587\u5B57\u306F\u30DA\u30FC\u30B8\u9806\u306B\u4E26\u3093\u3067\u3044\u308B\uFF09\u3002\u4E00\u5EA6\u6C42\u3081\u305F\u3089\u899A\u3048\u3066\u304A\u304F
+    function akPageRange(chars, page) {
+        if (!chars.akPR) {
+            var pr = {};
+            for (var i = 0; i < chars.length; i++) {
+                var p = chars[i].p;
+                if (!pr[p]) { pr[p] = [i, i + 1]; } else { pr[p][1] = i + 1; }
+            }
+            chars.akPR = pr;
+        }
+        return chars.akPR[page] || [0, 0];
+    }
+
     function akCharsInQuads(chars, page, quads) {
         var first = -1, last = -1;
         for (var q = 0; q < quads.length; q++) {
             var bx = akQuadBox([quads[q]]);
-            for (var i = 0; i < chars.length; i++) {
+            for (var i = akPageRange(chars, page)[0], iE = akPageRange(chars, page)[1]; i < iE; i++) {
                 var c = chars[i];
                 if (c.p !== page) { continue; }
                 var cx = (c.x0 + c.x1) / 2, cy = (c.y0 + c.y1) / 2;
@@ -711,7 +733,7 @@
     function akCaretPos(chars, page, rect) {
         var cx = (rect[0] + rect[2]) / 2, cy = (rect[1] + rect[3]) / 2;
         var best = -1, bestD = 1e9;
-        for (var i = 0; i < chars.length; i++) {
+        for (var i = akPageRange(chars, page)[0], iE = akPageRange(chars, page)[1]; i < iE; i++) {
             var c = chars[i];
             if (c.p !== page) { continue; }
             var mx = (c.x0 + c.x1) / 2, my = (c.y0 + c.y1) / 2;
@@ -777,7 +799,7 @@
 
     function akCharsInRect(chars, page, rect) {
         var r = akNormRect(rect), first = -1, last = -1;
-        for (var i = 0; i < chars.length; i++) {
+        for (var i = akPageRange(chars, page)[0], iE = akPageRange(chars, page)[1]; i < iE; i++) {
             var c = chars[i];
             if (c.p !== page) { continue; }
             var cx = (c.x0 + c.x1) / 2, cy = (c.y0 + c.y1) / 2;
@@ -791,7 +813,7 @@
 
     function akNearestChar(chars, page, pt, maxD) {
         var best = -1, bestD = maxD;
-        for (var i = 0; i < chars.length; i++) {
+        for (var i = akPageRange(chars, page)[0], iE = akPageRange(chars, page)[1]; i < iE; i++) {
             var c = chars[i];
             if (c.p !== page) { continue; }
             var d = akPtRectDist(pt, [c.x0, c.y0, c.x1, c.y1]);
@@ -848,7 +870,7 @@
         var all0 = doc.getAnnots() || [], all = [];
         for (var ai0 = 0; ai0 < all0.length; ai0++) { all.push(akSnapAnnot(all0[ai0])); }
         words = akDropAnnotWords(words, all);
-        akLap("\u8D64\u5B57PDF\u306E\u8AAD\u307F\u8FBC\u307F\u304C\u7D42\u308F\u308A\u307E\u3057\u305F\uFF08\u5358\u8A9E " + words.length + "\uFF09");
+        akLap("2. \u8D64\u5B57PDF\u306E\u8AAD\u307F\u8FBC\u307F\uFF08\u5358\u8A9E " + words.length + "\uFF09");
         akBusy("\u8D64\u5B57\uFF08\u6CE8\u91C8\u3068\u66F8\u304D\u8FBC\u307F\uFF09\u3092\u8AAD\u307F\u53D6\u3063\u3066\u3044\u307E\u3059\u2026");
         // \u5358\u8A9E\u3054\u3068\u306B\u3001\u4FEE\u6B63\u5F8CPDF\u306E\u540C\u3058\u5834\u6240\u306B\u6B8B\u3063\u3066\u3044\u308B\u6587\u5B57\u306E\u5272\u5408
         var keep = null, pre = null, pmap = null;
@@ -862,7 +884,7 @@
                 if (pmap[pc] >= 0) { kept[wk] = (kept[wk] || 0) + 1; }
             }
             for (var wk2 in tot) { keep[wk2] = { t: tot[wk2], k: kept[wk2] || 0 }; }
-            akLap("\u8D64\u5B57PDF\u3068\u4FEE\u6B63\u5F8CPDF\u306E\u6BD4\u8F03\u304C\u7D42\u308F\u308A\u307E\u3057\u305F\uFF08\u6587\u5B57 " + pre.length + " / " + aChars.length + "\uFF09");
+            akLap("3. 2\u3064\u306EPDF\u306E\u6BD4\u8F03\uFF08\u6587\u5B57 " + pre.length + " / " + aChars.length + "\uFF09");
         }
         var A = [], byName = {}, i, j, k, a;
         for (i = 0; i < all.length; i++) {
@@ -1180,7 +1202,7 @@
             }
         }
 
-        akLap("\u5F15\u304D\u51FA\u3057\u7DDA\u30FB\u6307\u793A\u6587\u306E\u8AAD\u307F\u53D6\u308A\u304C\u7D42\u308F\u308A\u307E\u3057\u305F\uFF08\u6CE8\u91C8 " + n + "\uFF09");
+        akLap("4. \u5F15\u304D\u51FA\u3057\u7DDA\u30FB\u6307\u793A\u6587\u306E\u8AAD\u307F\u53D6\u308A\uFF08\u6CE8\u91C8 " + n + "\uFF09");
         // ---- \u672C\u6587\u306E\u6587\u5B57\uFF08\u6307\u793A\u6587\u3092\u9664\u304F\uFF09
         var chars = akBuildChars(words, skip);
         // \u672C\u6587\u306E\u6587\u5B57 \u2192 \u4FEE\u6B63\u5F8CPDF\u306E\u6587\u5B57\u756A\u53F7\uFF08\u6BD4\u8F03\u306F\u4E0A\u306E1\u56DE\u3060\u3051\u3067\u6E08\u307E\u305B\u308B\uFF09
@@ -1345,6 +1367,7 @@
             return (ps - qs) || (p.seq - q.seq);
         });
         for (i = 0; i < list.length; i++) { list[i].no = i + 1; }
+        akLap("5. \u8D64\u5B57\u306E\u4E00\u89A7\u3065\u304F\u308A");
         return { chars: chars, list: list, words: words, cmap: cmap };
     }
 
@@ -1444,7 +1467,9 @@
             var r = app.browseForDoc({ bSave: false });
             if (!r || !r.cPath) { return null; }
             akLastPath = { cPath: r.cPath, cFS: r.cFS };
+            akDiagT = new Date().getTime(); akDiagT0 = akDiagT;
             var d = app.openDoc({ cPath: r.cPath, cFS: r.cFS, bHidden: !visible });
+            akLap("0. \u4FEE\u6B63\u5F8CPDF\u3092\u958B\u3044\u305F");
             return d || null;
         } finally {
             app.endPriv();
@@ -1693,9 +1718,8 @@
             if (!after) { return; }
             var afterName = after.documentFileName, afterPages = after.numPages;
             var t0 = new Date().getTime();
-            akDiagT = new Date().getTime();
             var aWords = akReadWords(after, true);
-            akLap("\u4FEE\u6B63\u5F8CPDF\u306E\u8AAD\u307F\u8FBC\u307F\u304C\u7D42\u308F\u308A\u307E\u3057\u305F\uFF08\u5358\u8A9E " + aWords.length + "\uFF09");
+            akLap("1. \u4FEE\u6B63\u5F8CPDF\u306E\u8AAD\u307F\u8FBC\u307F\uFF08\u5358\u8A9E " + aWords.length + "\uFF09");
             var aChars = akBuildChars(aWords, null);
             var T = akJoin(aChars, 0, aChars.length - 1);
 
@@ -1704,7 +1728,7 @@
             var chars = rd.chars, list = rd.list, i;
             var geo = akMakeGeo(chars, aChars);
             var cmap = rd.cmap || akCharMap(chars, aChars);
-            akLap("\u8D64\u5B57 " + list.length + " \u4EF6\u3092\u8AAD\u307F\u53D6\u308A\u307E\u3057\u305F");
+            akLap("6. \u5224\u5B9A\u306E\u6E96\u5099\uFF08\u8D64\u5B57 " + list.length + " \u4EF6\uFF09");
             var cnt = { ok: 0, ng: 0, chk: 0, skip: 0 };
             var marks = [], bad = [], good = [];
             for (i = 0; i < list.length; i++) {
@@ -1726,9 +1750,9 @@
                           j.note + (a.memo ? "\n" + akClip(a.memo, 80) : "") });
             }
             akBusy("\u6307\u793A\u306B\u306A\u3044\u5909\u66F4\u3092\u63A2\u3057\u3066\u3044\u307E\u3059\u2026");
-            akLap("\u8D64\u5B57\u306E\u5224\u5B9A\u304C\u7D42\u308F\u308A\u307E\u3057\u305F");
+            akLap("7. \u8D64\u5B57\u306E\u5224\u5B9A");
             var extra = akExtraChanges(chars, aChars, list, cmap);
-            akLap("\u6307\u793A\u306B\u306A\u3044\u5909\u66F4\u306E\u78BA\u8A8D\u304C\u7D42\u308F\u308A\u307E\u3057\u305F\uFF08" + extra.length + "\u4EF6\uFF09");
+            akLap("8. \u6307\u793A\u306B\u306A\u3044\u5909\u66F4\u306E\u78BA\u8A8D\uFF08" + extra.length + "\u4EF6\uFF09");
             akBusy("\u4FEE\u6B63\u5F8C\u306EPDF\u306B\u67A0\u3092\u4ED8\u3051\u3066\u3044\u307E\u3059\u2026");
             for (i = 0; i < extra.length; i++) {
                 var x = extra[i];
@@ -1736,10 +1760,11 @@
                     text: "\u6307\u793A\u306B\u306A\u3044\u5909\u66F4" + (x.D ? "\n\u6D88\u3048\u305F\uFF1A" + akClip(x.D, 40) : "") + (x.I ? "\n\u5897\u3048\u305F\uFF1A" + akClip(x.I, 40) : "") });
             }
             akCloseDoc(after);
+            akLap("9. \u898B\u3048\u306A\u3044\u4FEE\u6B63\u5F8CPDF\u3092\u9589\u3058\u308B");
             var shown = akOpenVisible(), made = 0;
             if (shown) { made = akMark(shown, marks); after = shown; }
             akIdle();
-            akLap("\u67A0\u3092\u4ED8\u3051\u307E\u3057\u305F\uFF08" + made + "\u500B\uFF09");
+            akLap("10. \u4FEE\u6B63\u5F8CPDF\u3092\u958B\u3044\u3066\u67A0\u3092\u4ED8\u3051\u308B\uFF08" + made + "\u500B\uFF09");
             try { after.bringToFront(); } catch (eb) {}
             var sec = Math.round((new Date().getTime() - t0) / 1000);
 
@@ -1781,8 +1806,8 @@
 
     // \u8A3A\u65AD\u30E2\u30FC\u30C9\uFF08\u6BB5\u968E\u3054\u3068\u306B\u304B\u304B\u3063\u305F\u6642\u9593\u3092\u8868\u793A\uFF09
     function AkajiCheck_reflectDiag(doc) {
-        akDiag = true; akDiagT = 0;
-        try { AkajiCheck_reflect(doc); } finally { akDiag = false; }
+        akDiag = true; akDiagT = 0; akDiagLog = []; akDiagSum = 0; akDiagT0 = 0;
+        try { AkajiCheck_reflect(doc); } finally { try { akDiagShow(); } catch (e) {} akDiag = false; }
     }
 
     // ================================================================

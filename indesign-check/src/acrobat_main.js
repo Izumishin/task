@@ -18,15 +18,24 @@
 
     // 処理中の表示（読み込みのあとの計算中も、止まっていないことが分かるように）
     // 診断モード：段階ごとにかかった時間を表示する
-    var akDiag = false, akDiagT = 0;
+    var akDiag = false, akDiagT = 0, akDiagLog = [], akDiagSum = 0, akDiagT0 = 0;
+    // 段階ごとの時間は記録だけしておき、最後にまとめて表示する（途中で止まったときのためにコンソールにも出す）
     function akLap(label) {
         if (!akDiag) { return; }
         var now = new Date().getTime();
-        var sec = akDiagT ? ((now - akDiagT) / 1000).toFixed(1) : "0";
+        if (!akDiagT) { akDiagT = now; }
+        if (!akDiagT0) { akDiagT0 = akDiagT; }
+        var sec = ((now - akDiagT) / 1000).toFixed(1);
         akDiagT = now;
+        akDiagSum += (now - (akDiagT0 || now)); akDiagT0 = now;
+        akDiagLog.push(label + "：" + sec + "秒");
         try { console.println("[赤字チェック診断] " + label + " " + sec + "s"); } catch (ec) {}
-        app.alert({ cTitle: "赤字チェック（診断）", nIcon: 3, cMsg: label + "\n（前の段階からの時間：" + sec + "秒）" });
-        akDiagT = new Date().getTime();
+    }
+    function akDiagShow() {
+        if (!akDiag || !akDiagLog.length) { return; }
+        var tot = (akDiagSum / 1000).toFixed(1);
+        app.alert({ cTitle: "赤字チェック（診断）", nIcon: 3, cMsg: "かかった時間（版 " + AK_VER + "）\n\n" +
+            akDiagLog.join("\n") + "\n\n合計：" + tot + "秒\n\nこの画面のスクリーンショットを送ってください。" });
     }
 
     var akBusyOn = false;
@@ -44,7 +53,7 @@
     }
     function akAlert(msg, icon) { app.alert({ cMsg: msg, cTitle: "赤字チェック", nIcon: icon === undefined ? 3 : icon }); }
 
-    var AK_VER = "12/21-6";
+    var AK_VER = "12/21-7";
 
     // ---------- PDFから文字を取り出す ----------
     function akQuadBox(q) {
@@ -230,11 +239,24 @@
     }
 
     // ---------- 注釈（赤字）を読み取る ----------
+    // そのページの文字の範囲 [最初, 最後+1]（文字はページ順に並んでいる）。一度求めたら覚えておく
+    function akPageRange(chars, page) {
+        if (!chars.akPR) {
+            var pr = {};
+            for (var i = 0; i < chars.length; i++) {
+                var p = chars[i].p;
+                if (!pr[p]) { pr[p] = [i, i + 1]; } else { pr[p][1] = i + 1; }
+            }
+            chars.akPR = pr;
+        }
+        return chars.akPR[page] || [0, 0];
+    }
+
     function akCharsInQuads(chars, page, quads) {
         var first = -1, last = -1;
         for (var q = 0; q < quads.length; q++) {
             var bx = akQuadBox([quads[q]]);
-            for (var i = 0; i < chars.length; i++) {
+            for (var i = akPageRange(chars, page)[0], iE = akPageRange(chars, page)[1]; i < iE; i++) {
                 var c = chars[i];
                 if (c.p !== page) { continue; }
                 var cx = (c.x0 + c.x1) / 2, cy = (c.y0 + c.y1) / 2;
@@ -251,7 +273,7 @@
     function akCaretPos(chars, page, rect) {
         var cx = (rect[0] + rect[2]) / 2, cy = (rect[1] + rect[3]) / 2;
         var best = -1, bestD = 1e9;
-        for (var i = 0; i < chars.length; i++) {
+        for (var i = akPageRange(chars, page)[0], iE = akPageRange(chars, page)[1]; i < iE; i++) {
             var c = chars[i];
             if (c.p !== page) { continue; }
             var mx = (c.x0 + c.x1) / 2, my = (c.y0 + c.y1) / 2;
@@ -317,7 +339,7 @@
 
     function akCharsInRect(chars, page, rect) {
         var r = akNormRect(rect), first = -1, last = -1;
-        for (var i = 0; i < chars.length; i++) {
+        for (var i = akPageRange(chars, page)[0], iE = akPageRange(chars, page)[1]; i < iE; i++) {
             var c = chars[i];
             if (c.p !== page) { continue; }
             var cx = (c.x0 + c.x1) / 2, cy = (c.y0 + c.y1) / 2;
@@ -331,7 +353,7 @@
 
     function akNearestChar(chars, page, pt, maxD) {
         var best = -1, bestD = maxD;
-        for (var i = 0; i < chars.length; i++) {
+        for (var i = akPageRange(chars, page)[0], iE = akPageRange(chars, page)[1]; i < iE; i++) {
             var c = chars[i];
             if (c.p !== page) { continue; }
             var d = akPtRectDist(pt, [c.x0, c.y0, c.x1, c.y1]);
@@ -388,7 +410,7 @@
         var all0 = doc.getAnnots() || [], all = [];
         for (var ai0 = 0; ai0 < all0.length; ai0++) { all.push(akSnapAnnot(all0[ai0])); }
         words = akDropAnnotWords(words, all);
-        akLap("赤字PDFの読み込みが終わりました（単語 " + words.length + "）");
+        akLap("2. 赤字PDFの読み込み（単語 " + words.length + "）");
         akBusy("赤字（注釈と書き込み）を読み取っています…");
         // 単語ごとに、修正後PDFの同じ場所に残っている文字の割合
         var keep = null, pre = null, pmap = null;
@@ -402,7 +424,7 @@
                 if (pmap[pc] >= 0) { kept[wk] = (kept[wk] || 0) + 1; }
             }
             for (var wk2 in tot) { keep[wk2] = { t: tot[wk2], k: kept[wk2] || 0 }; }
-            akLap("赤字PDFと修正後PDFの比較が終わりました（文字 " + pre.length + " / " + aChars.length + "）");
+            akLap("3. 2つのPDFの比較（文字 " + pre.length + " / " + aChars.length + "）");
         }
         var A = [], byName = {}, i, j, k, a;
         for (i = 0; i < all.length; i++) {
@@ -720,7 +742,7 @@
             }
         }
 
-        akLap("引き出し線・指示文の読み取りが終わりました（注釈 " + n + "）");
+        akLap("4. 引き出し線・指示文の読み取り（注釈 " + n + "）");
         // ---- 本文の文字（指示文を除く）
         var chars = akBuildChars(words, skip);
         // 本文の文字 → 修正後PDFの文字番号（比較は上の1回だけで済ませる）
@@ -885,6 +907,7 @@
             return (ps - qs) || (p.seq - q.seq);
         });
         for (i = 0; i < list.length; i++) { list[i].no = i + 1; }
+        akLap("5. 赤字の一覧づくり");
         return { chars: chars, list: list, words: words, cmap: cmap };
     }
 
@@ -984,7 +1007,9 @@
             var r = app.browseForDoc({ bSave: false });
             if (!r || !r.cPath) { return null; }
             akLastPath = { cPath: r.cPath, cFS: r.cFS };
+            akDiagT = new Date().getTime(); akDiagT0 = akDiagT;
             var d = app.openDoc({ cPath: r.cPath, cFS: r.cFS, bHidden: !visible });
+            akLap("0. 修正後PDFを開いた");
             return d || null;
         } finally {
             app.endPriv();
@@ -1233,9 +1258,8 @@
             if (!after) { return; }
             var afterName = after.documentFileName, afterPages = after.numPages;
             var t0 = new Date().getTime();
-            akDiagT = new Date().getTime();
             var aWords = akReadWords(after, true);
-            akLap("修正後PDFの読み込みが終わりました（単語 " + aWords.length + "）");
+            akLap("1. 修正後PDFの読み込み（単語 " + aWords.length + "）");
             var aChars = akBuildChars(aWords, null);
             var T = akJoin(aChars, 0, aChars.length - 1);
 
@@ -1244,7 +1268,7 @@
             var chars = rd.chars, list = rd.list, i;
             var geo = akMakeGeo(chars, aChars);
             var cmap = rd.cmap || akCharMap(chars, aChars);
-            akLap("赤字 " + list.length + " 件を読み取りました");
+            akLap("6. 判定の準備（赤字 " + list.length + " 件）");
             var cnt = { ok: 0, ng: 0, chk: 0, skip: 0 };
             var marks = [], bad = [], good = [];
             for (i = 0; i < list.length; i++) {
@@ -1266,9 +1290,9 @@
                           j.note + (a.memo ? "\n" + akClip(a.memo, 80) : "") });
             }
             akBusy("指示にない変更を探しています…");
-            akLap("赤字の判定が終わりました");
+            akLap("7. 赤字の判定");
             var extra = akExtraChanges(chars, aChars, list, cmap);
-            akLap("指示にない変更の確認が終わりました（" + extra.length + "件）");
+            akLap("8. 指示にない変更の確認（" + extra.length + "件）");
             akBusy("修正後のPDFに枠を付けています…");
             for (i = 0; i < extra.length; i++) {
                 var x = extra[i];
@@ -1276,10 +1300,11 @@
                     text: "指示にない変更" + (x.D ? "\n消えた：" + akClip(x.D, 40) : "") + (x.I ? "\n増えた：" + akClip(x.I, 40) : "") });
             }
             akCloseDoc(after);
+            akLap("9. 見えない修正後PDFを閉じる");
             var shown = akOpenVisible(), made = 0;
             if (shown) { made = akMark(shown, marks); after = shown; }
             akIdle();
-            akLap("枠を付けました（" + made + "個）");
+            akLap("10. 修正後PDFを開いて枠を付ける（" + made + "個）");
             try { after.bringToFront(); } catch (eb) {}
             var sec = Math.round((new Date().getTime() - t0) / 1000);
 
@@ -1321,8 +1346,8 @@
 
     // 診断モード（段階ごとにかかった時間を表示）
     function AkajiCheck_reflectDiag(doc) {
-        akDiag = true; akDiagT = 0;
-        try { AkajiCheck_reflect(doc); } finally { akDiag = false; }
+        akDiag = true; akDiagT = 0; akDiagLog = []; akDiagSum = 0; akDiagT0 = 0;
+        try { AkajiCheck_reflect(doc); } finally { try { akDiagShow(); } catch (e) {} akDiag = false; }
     }
 
     // ================================================================
