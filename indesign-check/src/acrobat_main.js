@@ -62,7 +62,7 @@
     }
     function akAlert(msg, icon) { app.alert({ cMsg: msg, cTitle: "赤字チェック", nIcon: icon === undefined ? 3 : icon }); }
 
-    var AK_VER = "12/21-18";
+    var AK_VER = "12/21-19";
 
     // Acrobat から受け取ったデータ（単語・位置）は、ためてから一度に片付けると、とても長く止まる
     // （量の2乗くらいで時間が増える）。ページごとに使い捨てのデータを作って、こまめに片付けさせる
@@ -1543,126 +1543,6 @@
         }
     });
 
-    // ---------- 調査用：Acrobat が読んだ単語と注釈を書き出す ----------
-    function AkajiCheck_dumpWords(doc) {
-        if (!doc) { akAlert("PDFを開いてから実行してください。"); return; }
-        var ans = app.response({ cQuestion: "書き出すページ番号を入れてください（例：6,15）", cTitle: "赤字チェック（調査用）", cDefault: "6,15" });
-        if (ans === null || ans === undefined) { return; }
-        var pages = String(ans).split(/[^0-9]+/), lines = [];
-        lines.push("file\t" + doc.documentFileName + "\tver\t" + AK_VER);
-        var annots = [];
-        try { doc.syncAnnotScan(); annots = doc.getAnnots() || []; } catch (e0) { }
-        for (var pi = 0; pi < pages.length; pi++) {
-            if (pages[pi] === "") { continue; }
-            var p = parseInt(pages[pi], 10) - 1;
-            if (p < 0 || p >= doc.numPages) { continue; }
-            lines.push("== page " + (p + 1) + " words " + doc.getPageNumWords(p));
-            for (var i = 0; i < doc.getPageNumWords(p); i++) {
-                var qq = doc.getPageNthWordQuads(p, i), qs = [];
-                for (var k = 0; k < qq.length; k++) {
-                    var b = akQuadBox([qq[k]]);
-                    qs.push([Math.round(b.x0), Math.round(b.y0), Math.round(b.x1), Math.round(b.y1)].join(","));
-                }
-                lines.push(i + "\t" + String(doc.getPageNthWord(p, i, false)) + "\t" + qq.length + "\t" + qs.join(" | "));
-            }
-            for (var a = 0; a < annots.length; a++) {
-                var an = annots[a];
-                if (an.page !== p || an.type === "Popup") { continue; }
-                var r = akNormRect(an.rect);
-                lines.push("annot\t" + an.type + "\t" + [Math.round(r[0]), Math.round(r[1]), Math.round(r[2]), Math.round(r[3])].join(",") +
-                    "\t" + akStr(an.contents).replace(/[\r\n]+/g, " / "));
-            }
-        }
-        akSaveAndOpen("akaji_words_" + akStamp() + ".txt", lines.join("\r\n"), false);
-    }
-
-    // ---------- 調査用：Acrobat が長く止まる原因を調べるテスト ----------
-    function AkajiCheck_stallTest(doc) {
-        if (!doc) { akAlert("PDF（朱書きPDF）を開いてから実行してください。"); return; }
-        var res = [];
-        function run(name, fn) {
-            var t0 = new Date().getTime(), last = t0, maxGap = 0;
-            function tick() {
-                var now = new Date().getTime();
-                if (now - last > maxGap) { maxGap = now - last; }
-                last = now;
-            }
-            var info = fn(tick);
-            tick();
-            res.push(name + "：" + ((new Date().getTime() - t0) / 1000).toFixed(1) + "秒（いちばん長い停止 " + (maxGap / 1000).toFixed(1) + "秒）" + (info ? " " + info : ""));
-            try { console.println("[止まる原因のテスト] " + res[res.length - 1]); } catch (e) {}
-        }
-        var keepObjs = [];
-        // A：計算だけ（データを作らない）
-        run("A. 計算だけ", function (tick) {
-            var x = 0;
-            for (var i = 0; i < 3000000; i++) { x = (x * 31 + i) % 1000003; if ((i & 1023) === 0) { tick(); } }
-            return "";
-        });
-        // B：小さなデータをたくさん作る（30万個）
-        run("B. データを30万個作る", function (tick) {
-            for (var i = 0; i < 300000; i++) { keepObjs.push({ a: i, b: [i, i + 1] }); if ((i & 1023) === 0) { tick(); } }
-            return "";
-        });
-        // C：進み具合のバーを出したまま計算
-        run("C. 進み具合のバーを出して計算", function (tick) {
-            var th = app.thermometer, x = 0;
-            th.duration = 0; th.begin(); th.text = "テスト中…";
-            try {
-                for (var i = 0; i < 3000000; i++) { x = (x * 31 + i) % 1000003; if ((i & 1023) === 0) { tick(); } }
-            } finally { th.end(); }
-            return "";
-        });
-        function alloc(tick) {
-            var tmp = [];
-            for (var i = 0; i < 300000; i++) { tmp.push({ a: i, b: [i, i + 1] }); if ((i & 1023) === 0) { tick(); } }
-            return "";
-        }
-        function readAll(tick, words, quads, step) {
-            var nw = 0;
-            for (var p = 0; p < doc.numPages; p++) {
-                var n = doc.getPageNumWords(p);
-                for (var i = 0; i < n; i += step) {
-                    if (words) { doc.getPageNthWord(p, i, false); }
-                    if (quads) { doc.getPageNthWordQuads(p, i); }
-                    nw++; if ((nw & 63) === 0) { tick(); }
-                }
-            }
-            return "回数 " + nw;
-        }
-        // D：単語の文字だけを読む → そのあとデータを作る
-        run("D1. 文字だけ読む", function (tick) { return readAll(tick, true, false, 1); });
-        run("D2. そのあとデータを作る", alloc);
-        // E：位置だけを読む → そのあとデータを作る
-        run("E1. 位置だけ読む", function (tick) { return readAll(tick, false, true, 1); });
-        run("E2. そのあとデータを作る", alloc);
-        // F：位置を10単語に1つだけ読む → そのあとデータを作る
-        run("F1. 位置を10単語に1つだけ読む", function (tick) { return readAll(tick, false, true, 10); });
-        run("F2. そのあとデータを作る", alloc);
-        // G〜I：文字と位置を全部読み、こまめに片付けさせる（片付けのさせ方を変えて比べる）
-        function readNudge(tick, size, every) {
-            var nw = 0;
-            for (var p = 0; p < doc.numPages; p++) {
-                var n = doc.getPageNumWords(p);
-                for (var i = 0; i < n; i++) {
-                    doc.getPageNthWord(p, i, false); doc.getPageNthWordQuads(p, i); nw++;
-                    if ((nw & 63) === 0) { tick(); }
-                    if (every && nw % every === 0) { akGcNudge(size); }
-                }
-                if (!every) { akGcNudge(size); }
-            }
-            return "回数 " + nw;
-        }
-        run("G1. 全部読む（ページごと・15万）", function (tick) { return readNudge(tick, 150000, 0); });
-        run("G2. そのあとデータを作る", alloc);
-        run("H1. 全部読む（ページごと・50万）", function (tick) { return readNudge(tick, 500000, 0); });
-        run("H2. そのあとデータを作る", alloc);
-        run("I1. 全部読む（300単語ごと・15万）", function (tick) { return readNudge(tick, 150000, 300); });
-        run("I2. そのあとデータを作る", alloc);
-        keepObjs = null;
-        app.alert({ cTitle: "赤字チェック（止まる原因のテスト）", nIcon: 3, cMsg: "版 " + AK_VER + "\n\n" + res.join("\n") + "\n\nこの画面のスクリーンショットを送ってください。" });
-    }
-
     // ---------- メニューとボタン ----------
     var akMenuError = "";
     try {
@@ -1671,10 +1551,6 @@
             cExec: "AkajiCheck_reflect(event.target);", cEnable: "event.rc = (event.target != null);" });
         app.addMenuItem({ cName: "AkajiCheckReflectDiag", cUser: "赤字の反映チェック（診断モード：時間を表示）", cParent: "AkajiCheckMenu",
             cExec: "AkajiCheck_reflectDiag(event.target);", cEnable: "event.rc = (event.target != null);" });
-        app.addMenuItem({ cName: "AkajiCheckStall", cUser: "調査用：止まる原因のテスト", cParent: "AkajiCheckMenu",
-            cExec: "AkajiCheck_stallTest(event.target);", cEnable: "event.rc = (event.target != null);" });
-        app.addMenuItem({ cName: "AkajiCheckDump", cUser: "調査用：単語と注釈を書き出す", cParent: "AkajiCheckMenu",
-            cExec: "AkajiCheck_dumpWords(event.target);", cEnable: "event.rc = (event.target != null);" });
         app.addMenuItem({ cName: "AkajiCheckKahan", cUser: "下版前チェック（責了PDFを開いて実行）", cParent: "AkajiCheckMenu",
             cExec: "AkajiCheck_kahan(event.target);", cEnable: "event.rc = (event.target != null);" });
         app.addMenuItem({ cName: "AkajiCheckExport", cUser: "赤字リストを書き出す（DTP用）", cParent: "AkajiCheckMenu",

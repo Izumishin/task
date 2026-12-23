@@ -522,7 +522,7 @@
     }
     function akAlert(msg, icon) { app.alert({ cMsg: msg, cTitle: "\u8D64\u5B57\u30C1\u30A7\u30C3\u30AF", nIcon: icon === undefined ? 3 : icon }); }
 
-    var AK_VER = "12/21-18";
+    var AK_VER = "12/21-19";
 
     // Acrobat \u304B\u3089\u53D7\u3051\u53D6\u3063\u305F\u30C7\u30FC\u30BF\uFF08\u5358\u8A9E\u30FB\u4F4D\u7F6E\uFF09\u306F\u3001\u305F\u3081\u3066\u304B\u3089\u4E00\u5EA6\u306B\u7247\u4ED8\u3051\u308B\u3068\u3001\u3068\u3066\u3082\u9577\u304F\u6B62\u307E\u308B
     // \uFF08\u91CF\u306E2\u4E57\u304F\u3089\u3044\u3067\u6642\u9593\u304C\u5897\u3048\u308B\uFF09\u3002\u30DA\u30FC\u30B8\u3054\u3068\u306B\u4F7F\u3044\u6368\u3066\u306E\u30C7\u30FC\u30BF\u3092\u4F5C\u3063\u3066\u3001\u3053\u307E\u3081\u306B\u7247\u4ED8\u3051\u3055\u305B\u308B
@@ -2003,126 +2003,6 @@
         }
     });
 
-    // ---------- \u8ABF\u67FB\u7528\uFF1AAcrobat \u304C\u8AAD\u3093\u3060\u5358\u8A9E\u3068\u6CE8\u91C8\u3092\u66F8\u304D\u51FA\u3059 ----------
-    function AkajiCheck_dumpWords(doc) {
-        if (!doc) { akAlert("PDF\u3092\u958B\u3044\u3066\u304B\u3089\u5B9F\u884C\u3057\u3066\u304F\u3060\u3055\u3044\u3002"); return; }
-        var ans = app.response({ cQuestion: "\u66F8\u304D\u51FA\u3059\u30DA\u30FC\u30B8\u756A\u53F7\u3092\u5165\u308C\u3066\u304F\u3060\u3055\u3044\uFF08\u4F8B\uFF1A6,15\uFF09", cTitle: "\u8D64\u5B57\u30C1\u30A7\u30C3\u30AF\uFF08\u8ABF\u67FB\u7528\uFF09", cDefault: "6,15" });
-        if (ans === null || ans === undefined) { return; }
-        var pages = String(ans).split(/[^0-9]+/), lines = [];
-        lines.push("file\t" + doc.documentFileName + "\tver\t" + AK_VER);
-        var annots = [];
-        try { doc.syncAnnotScan(); annots = doc.getAnnots() || []; } catch (e0) { }
-        for (var pi = 0; pi < pages.length; pi++) {
-            if (pages[pi] === "") { continue; }
-            var p = parseInt(pages[pi], 10) - 1;
-            if (p < 0 || p >= doc.numPages) { continue; }
-            lines.push("== page " + (p + 1) + " words " + doc.getPageNumWords(p));
-            for (var i = 0; i < doc.getPageNumWords(p); i++) {
-                var qq = doc.getPageNthWordQuads(p, i), qs = [];
-                for (var k = 0; k < qq.length; k++) {
-                    var b = akQuadBox([qq[k]]);
-                    qs.push([Math.round(b.x0), Math.round(b.y0), Math.round(b.x1), Math.round(b.y1)].join(","));
-                }
-                lines.push(i + "\t" + String(doc.getPageNthWord(p, i, false)) + "\t" + qq.length + "\t" + qs.join(" | "));
-            }
-            for (var a = 0; a < annots.length; a++) {
-                var an = annots[a];
-                if (an.page !== p || an.type === "Popup") { continue; }
-                var r = akNormRect(an.rect);
-                lines.push("annot\t" + an.type + "\t" + [Math.round(r[0]), Math.round(r[1]), Math.round(r[2]), Math.round(r[3])].join(",") +
-                    "\t" + akStr(an.contents).replace(/[\r\n]+/g, " / "));
-            }
-        }
-        akSaveAndOpen("akaji_words_" + akStamp() + ".txt", lines.join("\r\n"), false);
-    }
-
-    // ---------- \u8ABF\u67FB\u7528\uFF1AAcrobat \u304C\u9577\u304F\u6B62\u307E\u308B\u539F\u56E0\u3092\u8ABF\u3079\u308B\u30C6\u30B9\u30C8 ----------
-    function AkajiCheck_stallTest(doc) {
-        if (!doc) { akAlert("PDF\uFF08\u6731\u66F8\u304DPDF\uFF09\u3092\u958B\u3044\u3066\u304B\u3089\u5B9F\u884C\u3057\u3066\u304F\u3060\u3055\u3044\u3002"); return; }
-        var res = [];
-        function run(name, fn) {
-            var t0 = new Date().getTime(), last = t0, maxGap = 0;
-            function tick() {
-                var now = new Date().getTime();
-                if (now - last > maxGap) { maxGap = now - last; }
-                last = now;
-            }
-            var info = fn(tick);
-            tick();
-            res.push(name + "\uFF1A" + ((new Date().getTime() - t0) / 1000).toFixed(1) + "\u79D2\uFF08\u3044\u3061\u3070\u3093\u9577\u3044\u505C\u6B62 " + (maxGap / 1000).toFixed(1) + "\u79D2\uFF09" + (info ? " " + info : ""));
-            try { console.println("[\u6B62\u307E\u308B\u539F\u56E0\u306E\u30C6\u30B9\u30C8] " + res[res.length - 1]); } catch (e) {}
-        }
-        var keepObjs = [];
-        // A\uFF1A\u8A08\u7B97\u3060\u3051\uFF08\u30C7\u30FC\u30BF\u3092\u4F5C\u3089\u306A\u3044\uFF09
-        run("A. \u8A08\u7B97\u3060\u3051", function (tick) {
-            var x = 0;
-            for (var i = 0; i < 3000000; i++) { x = (x * 31 + i) % 1000003; if ((i & 1023) === 0) { tick(); } }
-            return "";
-        });
-        // B\uFF1A\u5C0F\u3055\u306A\u30C7\u30FC\u30BF\u3092\u305F\u304F\u3055\u3093\u4F5C\u308B\uFF0830\u4E07\u500B\uFF09
-        run("B. \u30C7\u30FC\u30BF\u309230\u4E07\u500B\u4F5C\u308B", function (tick) {
-            for (var i = 0; i < 300000; i++) { keepObjs.push({ a: i, b: [i, i + 1] }); if ((i & 1023) === 0) { tick(); } }
-            return "";
-        });
-        // C\uFF1A\u9032\u307F\u5177\u5408\u306E\u30D0\u30FC\u3092\u51FA\u3057\u305F\u307E\u307E\u8A08\u7B97
-        run("C. \u9032\u307F\u5177\u5408\u306E\u30D0\u30FC\u3092\u51FA\u3057\u3066\u8A08\u7B97", function (tick) {
-            var th = app.thermometer, x = 0;
-            th.duration = 0; th.begin(); th.text = "\u30C6\u30B9\u30C8\u4E2D\u2026";
-            try {
-                for (var i = 0; i < 3000000; i++) { x = (x * 31 + i) % 1000003; if ((i & 1023) === 0) { tick(); } }
-            } finally { th.end(); }
-            return "";
-        });
-        function alloc(tick) {
-            var tmp = [];
-            for (var i = 0; i < 300000; i++) { tmp.push({ a: i, b: [i, i + 1] }); if ((i & 1023) === 0) { tick(); } }
-            return "";
-        }
-        function readAll(tick, words, quads, step) {
-            var nw = 0;
-            for (var p = 0; p < doc.numPages; p++) {
-                var n = doc.getPageNumWords(p);
-                for (var i = 0; i < n; i += step) {
-                    if (words) { doc.getPageNthWord(p, i, false); }
-                    if (quads) { doc.getPageNthWordQuads(p, i); }
-                    nw++; if ((nw & 63) === 0) { tick(); }
-                }
-            }
-            return "\u56DE\u6570 " + nw;
-        }
-        // D\uFF1A\u5358\u8A9E\u306E\u6587\u5B57\u3060\u3051\u3092\u8AAD\u3080 \u2192 \u305D\u306E\u3042\u3068\u30C7\u30FC\u30BF\u3092\u4F5C\u308B
-        run("D1. \u6587\u5B57\u3060\u3051\u8AAD\u3080", function (tick) { return readAll(tick, true, false, 1); });
-        run("D2. \u305D\u306E\u3042\u3068\u30C7\u30FC\u30BF\u3092\u4F5C\u308B", alloc);
-        // E\uFF1A\u4F4D\u7F6E\u3060\u3051\u3092\u8AAD\u3080 \u2192 \u305D\u306E\u3042\u3068\u30C7\u30FC\u30BF\u3092\u4F5C\u308B
-        run("E1. \u4F4D\u7F6E\u3060\u3051\u8AAD\u3080", function (tick) { return readAll(tick, false, true, 1); });
-        run("E2. \u305D\u306E\u3042\u3068\u30C7\u30FC\u30BF\u3092\u4F5C\u308B", alloc);
-        // F\uFF1A\u4F4D\u7F6E\u309210\u5358\u8A9E\u306B1\u3064\u3060\u3051\u8AAD\u3080 \u2192 \u305D\u306E\u3042\u3068\u30C7\u30FC\u30BF\u3092\u4F5C\u308B
-        run("F1. \u4F4D\u7F6E\u309210\u5358\u8A9E\u306B1\u3064\u3060\u3051\u8AAD\u3080", function (tick) { return readAll(tick, false, true, 10); });
-        run("F2. \u305D\u306E\u3042\u3068\u30C7\u30FC\u30BF\u3092\u4F5C\u308B", alloc);
-        // G\u301CI\uFF1A\u6587\u5B57\u3068\u4F4D\u7F6E\u3092\u5168\u90E8\u8AAD\u307F\u3001\u3053\u307E\u3081\u306B\u7247\u4ED8\u3051\u3055\u305B\u308B\uFF08\u7247\u4ED8\u3051\u306E\u3055\u305B\u65B9\u3092\u5909\u3048\u3066\u6BD4\u3079\u308B\uFF09
-        function readNudge(tick, size, every) {
-            var nw = 0;
-            for (var p = 0; p < doc.numPages; p++) {
-                var n = doc.getPageNumWords(p);
-                for (var i = 0; i < n; i++) {
-                    doc.getPageNthWord(p, i, false); doc.getPageNthWordQuads(p, i); nw++;
-                    if ((nw & 63) === 0) { tick(); }
-                    if (every && nw % every === 0) { akGcNudge(size); }
-                }
-                if (!every) { akGcNudge(size); }
-            }
-            return "\u56DE\u6570 " + nw;
-        }
-        run("G1. \u5168\u90E8\u8AAD\u3080\uFF08\u30DA\u30FC\u30B8\u3054\u3068\u30FB15\u4E07\uFF09", function (tick) { return readNudge(tick, 150000, 0); });
-        run("G2. \u305D\u306E\u3042\u3068\u30C7\u30FC\u30BF\u3092\u4F5C\u308B", alloc);
-        run("H1. \u5168\u90E8\u8AAD\u3080\uFF08\u30DA\u30FC\u30B8\u3054\u3068\u30FB50\u4E07\uFF09", function (tick) { return readNudge(tick, 500000, 0); });
-        run("H2. \u305D\u306E\u3042\u3068\u30C7\u30FC\u30BF\u3092\u4F5C\u308B", alloc);
-        run("I1. \u5168\u90E8\u8AAD\u3080\uFF08300\u5358\u8A9E\u3054\u3068\u30FB15\u4E07\uFF09", function (tick) { return readNudge(tick, 150000, 300); });
-        run("I2. \u305D\u306E\u3042\u3068\u30C7\u30FC\u30BF\u3092\u4F5C\u308B", alloc);
-        keepObjs = null;
-        app.alert({ cTitle: "\u8D64\u5B57\u30C1\u30A7\u30C3\u30AF\uFF08\u6B62\u307E\u308B\u539F\u56E0\u306E\u30C6\u30B9\u30C8\uFF09", nIcon: 3, cMsg: "\u7248 " + AK_VER + "\n\n" + res.join("\n") + "\n\n\u3053\u306E\u753B\u9762\u306E\u30B9\u30AF\u30EA\u30FC\u30F3\u30B7\u30E7\u30C3\u30C8\u3092\u9001\u3063\u3066\u304F\u3060\u3055\u3044\u3002" });
-    }
-
     // ---------- \u30E1\u30CB\u30E5\u30FC\u3068\u30DC\u30BF\u30F3 ----------
     var akMenuError = "";
     try {
@@ -2131,10 +2011,6 @@
             cExec: "AkajiCheck_reflect(event.target);", cEnable: "event.rc = (event.target != null);" });
         app.addMenuItem({ cName: "AkajiCheckReflectDiag", cUser: "\u8D64\u5B57\u306E\u53CD\u6620\u30C1\u30A7\u30C3\u30AF\uFF08\u8A3A\u65AD\u30E2\u30FC\u30C9\uFF1A\u6642\u9593\u3092\u8868\u793A\uFF09", cParent: "AkajiCheckMenu",
             cExec: "AkajiCheck_reflectDiag(event.target);", cEnable: "event.rc = (event.target != null);" });
-        app.addMenuItem({ cName: "AkajiCheckStall", cUser: "\u8ABF\u67FB\u7528\uFF1A\u6B62\u307E\u308B\u539F\u56E0\u306E\u30C6\u30B9\u30C8", cParent: "AkajiCheckMenu",
-            cExec: "AkajiCheck_stallTest(event.target);", cEnable: "event.rc = (event.target != null);" });
-        app.addMenuItem({ cName: "AkajiCheckDump", cUser: "\u8ABF\u67FB\u7528\uFF1A\u5358\u8A9E\u3068\u6CE8\u91C8\u3092\u66F8\u304D\u51FA\u3059", cParent: "AkajiCheckMenu",
-            cExec: "AkajiCheck_dumpWords(event.target);", cEnable: "event.rc = (event.target != null);" });
         app.addMenuItem({ cName: "AkajiCheckKahan", cUser: "\u4E0B\u7248\u524D\u30C1\u30A7\u30C3\u30AF\uFF08\u8CAC\u4E86PDF\u3092\u958B\u3044\u3066\u5B9F\u884C\uFF09", cParent: "AkajiCheckMenu",
             cExec: "AkajiCheck_kahan(event.target);", cEnable: "event.rc = (event.target != null);" });
         app.addMenuItem({ cName: "AkajiCheckExport", cUser: "\u8D64\u5B57\u30EA\u30B9\u30C8\u3092\u66F8\u304D\u51FA\u3059\uFF08DTP\u7528\uFF09", cParent: "AkajiCheckMenu",
