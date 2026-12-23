@@ -489,13 +489,22 @@
         akDiagT = now;
         akDiagSum += (now - (akDiagT0 || now)); akDiagT0 = now;
         akDiagLog.push(label + "\uFF1A" + sec + "\u79D2");
+        akTick("\u6BB5\u968E\u306E\u533A\u5207\u308A\uFF1A" + label);
         try { console.println("[\u8D64\u5B57\u30C1\u30A7\u30C3\u30AF\u8A3A\u65AD] " + label + " " + sec + "s"); } catch (ec) {}
+    }
+    // \u9014\u4E2D\u3067\u6B62\u307E\u3063\u3066\u3044\u308B\u6642\u9593\uFF08\u3044\u3061\u3070\u3093\u9577\u3044\u3059\u304D\u9593\uFF09\u3092\u8ABF\u3079\u308B
+    var akTickLast = 0, akTickMax = 0, akTickWhere = "";
+    function akTick(where) {
+        if (!akDiag) { return; }
+        var now = new Date().getTime();
+        if (akTickLast && now - akTickLast > akTickMax) { akTickMax = now - akTickLast; akTickWhere = where; }
+        akTickLast = now;
     }
     function akDiagShow() {
         if (!akDiag || !akDiagLog.length) { return; }
         var tot = (akDiagSum / 1000).toFixed(1);
         app.alert({ cTitle: "\u8D64\u5B57\u30C1\u30A7\u30C3\u30AF\uFF08\u8A3A\u65AD\uFF09", nIcon: 3, cMsg: "\u304B\u304B\u3063\u305F\u6642\u9593\uFF08\u7248 " + AK_VER + "\uFF09\n\n" +
-            akDiagLog.join("\n") + "\n\n\u5408\u8A08\uFF1A" + tot + "\u79D2\n\n\u3053\u306E\u753B\u9762\u306E\u30B9\u30AF\u30EA\u30FC\u30F3\u30B7\u30E7\u30C3\u30C8\u3092\u9001\u3063\u3066\u304F\u3060\u3055\u3044\u3002" });
+            akDiagLog.join("\n") + "\n\n\u5408\u8A08\uFF1A" + tot + "\u79D2\n\u3044\u3061\u3070\u3093\u9577\u3044\u505C\u6B62\uFF1A" + (akTickMax / 1000).toFixed(1) + "\u79D2\uFF08" + akTickWhere + "\uFF09\n\n\u3053\u306E\u753B\u9762\u306E\u30B9\u30AF\u30EA\u30FC\u30F3\u30B7\u30E7\u30C3\u30C8\u3092\u9001\u3063\u3066\u304F\u3060\u3055\u3044\u3002" });
     }
 
     var akBusyOn = false;
@@ -513,7 +522,7 @@
     }
     function akAlert(msg, icon) { app.alert({ cMsg: msg, cTitle: "\u8D64\u5B57\u30C1\u30A7\u30C3\u30AF", nIcon: icon === undefined ? 3 : icon }); }
 
-    var AK_VER = "12/21-11";
+    var AK_VER = "12/21-12";
 
     // ---------- PDF\u304B\u3089\u6587\u5B57\u3092\u53D6\u308A\u51FA\u3059 ----------
     function akQuadBox(q) {
@@ -634,6 +643,7 @@
     function akBuildChars(words, skip) {
         var chars = [];
         for (var wi = 0; wi < words.length; wi++) {
+            if ((wi & 255) === 0) { akTick("\u6587\u5B57\u306E\u6E96\u5099 " + wi); }
             if ((skip && skip[wi]) || words[wi].out) { continue; }
             var parts = akSplitQuads(words[wi]);
             for (var pi = 0; pi < parts.length; pi++) { akPushChars(chars, parts[pi], wi); }
@@ -907,6 +917,7 @@
             if (isReply[i]) { replies[irt] = (replies[irt] ? replies[irt] + " / " : "") + akStr(a.contents); }
         }
 
+        akLap("4-0. \u6CE8\u91C8\u306E\u6574\u7406");
         // ---- \u5F15\u304D\u51FA\u3057\u7DDA\u3067\u3064\u306A\u304C\u3063\u3066\u3044\u308B\u3082\u306E\u3092\u307E\u3068\u3081\u308B\uFF08\u30B0\u30EB\u30FC\u30D7\u5206\u3051\uFF09
         var parent = [];
         for (i = 0; i < n; i++) { parent[i] = i; }
@@ -934,6 +945,7 @@
                 if (!touched) { free[i].push(pt); }
             }
         }
+        akLap("4a. \u30B0\u30EB\u30FC\u30D7\u5206\u3051");
         // \u7DDA\u306E\u306A\u3044\u30C6\u30AD\u30B9\u30C8\u30DC\u30C3\u30AF\u30B9\uFF08\u88DC\u8DB3\u306E\u66F8\u304D\u8FBC\u307F\uFF09\u306F\u3001\u3059\u3050\u305D\u3070\u306E\u6CE8\u91C8\u3068\u540C\u3058\u30B0\u30EB\u30FC\u30D7
         for (i = 0; i < n; i++) {
             if (A[i].type !== "FreeText" || isReply[i]) { continue; }
@@ -948,6 +960,7 @@
             }
             if (bj >= 0) { union(bj, i); }
         }
+        akLap("4b. \u7DDA\u306E\u306A\u3044\u30C6\u30AD\u30B9\u30C8\u30DC\u30C3\u30AF\u30B9");
         // \u624B\u66F8\u304D\u304C\u5370\u306B\u91CD\u306A\u3063\u3066\u3044\u308C\u3070\u540C\u3058\u30B0\u30EB\u30FC\u30D7
         for (i = 0; i < n; i++) {
             if (A[i].type !== "Ink") { continue; }
@@ -956,6 +969,7 @@
             }
         }
 
+        akLap("4c. \u624B\u66F8\u304D\u3068\u5370");
         // ---- \u7DDA\u306E\u5148\u306B\u3042\u308B\u6307\u793A\u6587\uFF08\u30DA\u30FC\u30B8\u306B\u66F8\u304D\u8FBC\u307E\u308C\u305F\u6587\u5B57\uFF09\u3092\u63A2\u3059
         var pageExt = {}, byPage = {}, annByPage = {};
         for (i = 0; i < n; i++) {
@@ -1012,6 +1026,7 @@
             return peekRow0(wi);
         }
         function peekRow0(wi) {
+            akTick("\u884C\u306E\u5224\u5B9A " + wi);
             var w = words[wi], h = w.b.y1 - w.b.y0, row = [wi], changed = true;
             var minX = w.b.x0, maxX = w.b.x1, pl = byPage[w.p], cands = [], pi, ci;
             // \u540C\u3058\u9AD8\u3055\u306B\u3042\u308B\u5358\u8A9E\u3060\u3051\u3092\u5019\u88DC\u306B\u3057\u3066\u304B\u3089\u3001\u6A2A\u306B\u3064\u306A\u304C\u308B\u3082\u306E\u3092\u96C6\u3081\u308B
@@ -1118,6 +1133,7 @@
             if (!labelOf[root].wordSet) { labelOf[root].wordSet = {}; }
             for (var s1 in skip) { if (!before[s1]) { labelOf[root].wordSet[s1] = true; } }
         }
+        akLap("4d. \u6307\u793A\u6587\u3055\u304C\u3057\u306E\u6E96\u5099");
         // \u6307\u793A\u6587\u304C\u6CE8\u91C8\uFF08\u30C6\u30AD\u30B9\u30C8\u30DC\u30C3\u30AF\u30B9\uFF09\u3067\u66F8\u304B\u308C\u3066\u3044\u308B\u30B0\u30EB\u30FC\u30D7\u3067\u306F\u3001\u7DDA\u306E\u7A7A\u3044\u305F\u7AEF\u306F\u5BFE\u8C61\u3092\u6307\u3057\u3066\u3044\u308B
         var hasFT = {};
         for (i = 0; i < n; i++) { if (A[i].type === "FreeText" && akStr(A[i].contents)) { hasFT[find(i)] = true; } }
@@ -1125,6 +1141,7 @@
         for (i = 0; i < n; i++) { if (ends[i] && free[i].length === 1) { order.push(i); } }
         for (i = 0; i < n; i++) { if (ends[i] && free[i].length === 2) { order.push(i); } }
         for (var oi = 0; oi < order.length; oi++) {
+            akTick("\u7DDA\u306E\u5148\u306E\u6307\u793A\u6587 " + oi);
             i = order[oi];
             var root = find(i);
             var cand = [];
@@ -1167,6 +1184,7 @@
             }
         }
 
+        akLap("4e. \u7DDA\u306E\u5148\u306E\u6307\u793A\u6587");
         // \u624B\u66F8\u304D\uFF08\u5F15\u304D\u51FA\u3057\u7DDA\u304C\u308F\u308A\uFF09\u306E\u5148\u306B\u3042\u308B\u6307\u793A\u6587
         for (i = 0; i < n; i++) {
             if (A[i].type !== "Ink") { continue; }
@@ -1181,10 +1199,12 @@
             }
             if (bw >= 0) { addLabel(rootI, bw); }
         }
+        akLap("4f. \u624B\u66F8\u304D\u306E\u5148\u306E\u6307\u793A\u6587");
         // \u7DDA\u3067\u3064\u306A\u304C\u3063\u3066\u3044\u306A\u3044\u66F8\u304D\u8FBC\u307F\uFF08\u6CE8\u91C8\u306E\u305D\u3070\u306B\u3042\u3063\u3066\u3001\u4FEE\u6B63\u5F8CPDF\u306B\u306A\u3044\u3001\u307D\u3064\u3093\u3068\u3057\u305F\u884C\uFF09
         //   \u540C\u3058\u884C\u306E\u4F59\u767D\u306B\u66F8\u304B\u308C\u305F\u77ED\u3044\u30E1\u30E2\uFF08\u76F4\u3057\u305F\u5F8C\u306E\u6587\u5B57\u306A\u3069\uFF09\u306F\u3001\u305D\u306E\u884C\u306E\u5370\u306E\u30B0\u30EB\u30FC\u30D7\u306B\u52A0\u3048\u308B
         if (afterT) {
             for (var wi4 = 0; wi4 < words.length; wi4++) {
+                akTick("\u4F59\u767D\u306E\u66F8\u304D\u8FBC\u307F \u5358\u8A9E" + wi4);
                 var w4 = words[wi4];
                 if (skip[wi4] || w4.out) { continue; }
                 var wr = akBoxRect(w4.b), nearJ = -1, nearD = 1e9, al4 = annByPage[w4.p] || [];
@@ -1204,7 +1224,7 @@
             }
         }
 
-        akLap("4. \u5F15\u304D\u51FA\u3057\u7DDA\u30FB\u6307\u793A\u6587\u306E\u8AAD\u307F\u53D6\u308A\uFF08\u6CE8\u91C8 " + n + "\uFF09");
+        akLap("4g. \u4F59\u767D\u306E\u66F8\u304D\u8FBC\u307F\uFF08\u6CE8\u91C8 " + n + "\uFF09");
         // ---- \u672C\u6587\u306E\u6587\u5B57\uFF08\u6307\u793A\u6587\u3092\u9664\u304F\uFF09
         var chars = akBuildChars(words, skip);
         // \u672C\u6587\u306E\u6587\u5B57 \u2192 \u4FEE\u6B63\u5F8CPDF\u306E\u6587\u5B57\u756A\u53F7\uFF08\u6BD4\u8F03\u306F\u4E0A\u306E1\u56DE\u3060\u3051\u3067\u6E08\u307E\u305B\u308B\uFF09
@@ -1866,7 +1886,7 @@
 
     // \u8A3A\u65AD\u30E2\u30FC\u30C9\uFF08\u6BB5\u968E\u3054\u3068\u306B\u304B\u304B\u3063\u305F\u6642\u9593\u3092\u8868\u793A\uFF09
     function AkajiCheck_reflectDiag(doc) {
-        akDiag = true; akDiagT = 0; akDiagLog = []; akDiagSum = 0; akDiagT0 = 0;
+        akDiag = true; akDiagT = 0; akDiagLog = []; akDiagSum = 0; akDiagT0 = 0; akTickLast = 0; akTickMax = 0; akTickWhere = "";
         try { AkajiCheck_reflect(doc); } finally { try { akDiagShow(); } catch (e) {} akDiag = false; }
     }
 

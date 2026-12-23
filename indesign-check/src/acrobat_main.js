@@ -29,13 +29,22 @@
         akDiagT = now;
         akDiagSum += (now - (akDiagT0 || now)); akDiagT0 = now;
         akDiagLog.push(label + "：" + sec + "秒");
+        akTick("段階の区切り：" + label);
         try { console.println("[赤字チェック診断] " + label + " " + sec + "s"); } catch (ec) {}
+    }
+    // 途中で止まっている時間（いちばん長いすき間）を調べる
+    var akTickLast = 0, akTickMax = 0, akTickWhere = "";
+    function akTick(where) {
+        if (!akDiag) { return; }
+        var now = new Date().getTime();
+        if (akTickLast && now - akTickLast > akTickMax) { akTickMax = now - akTickLast; akTickWhere = where; }
+        akTickLast = now;
     }
     function akDiagShow() {
         if (!akDiag || !akDiagLog.length) { return; }
         var tot = (akDiagSum / 1000).toFixed(1);
         app.alert({ cTitle: "赤字チェック（診断）", nIcon: 3, cMsg: "かかった時間（版 " + AK_VER + "）\n\n" +
-            akDiagLog.join("\n") + "\n\n合計：" + tot + "秒\n\nこの画面のスクリーンショットを送ってください。" });
+            akDiagLog.join("\n") + "\n\n合計：" + tot + "秒\nいちばん長い停止：" + (akTickMax / 1000).toFixed(1) + "秒（" + akTickWhere + "）\n\nこの画面のスクリーンショットを送ってください。" });
     }
 
     var akBusyOn = false;
@@ -53,7 +62,7 @@
     }
     function akAlert(msg, icon) { app.alert({ cMsg: msg, cTitle: "赤字チェック", nIcon: icon === undefined ? 3 : icon }); }
 
-    var AK_VER = "12/21-11";
+    var AK_VER = "12/21-12";
 
     // ---------- PDFから文字を取り出す ----------
     function akQuadBox(q) {
@@ -174,6 +183,7 @@
     function akBuildChars(words, skip) {
         var chars = [];
         for (var wi = 0; wi < words.length; wi++) {
+            if ((wi & 255) === 0) { akTick("文字の準備 " + wi); }
             if ((skip && skip[wi]) || words[wi].out) { continue; }
             var parts = akSplitQuads(words[wi]);
             for (var pi = 0; pi < parts.length; pi++) { akPushChars(chars, parts[pi], wi); }
@@ -447,6 +457,7 @@
             if (isReply[i]) { replies[irt] = (replies[irt] ? replies[irt] + " / " : "") + akStr(a.contents); }
         }
 
+        akLap("4-0. 注釈の整理");
         // ---- 引き出し線でつながっているものをまとめる（グループ分け）
         var parent = [];
         for (i = 0; i < n; i++) { parent[i] = i; }
@@ -474,6 +485,7 @@
                 if (!touched) { free[i].push(pt); }
             }
         }
+        akLap("4a. グループ分け");
         // 線のないテキストボックス（補足の書き込み）は、すぐそばの注釈と同じグループ
         for (i = 0; i < n; i++) {
             if (A[i].type !== "FreeText" || isReply[i]) { continue; }
@@ -488,6 +500,7 @@
             }
             if (bj >= 0) { union(bj, i); }
         }
+        akLap("4b. 線のないテキストボックス");
         // 手書きが印に重なっていれば同じグループ
         for (i = 0; i < n; i++) {
             if (A[i].type !== "Ink") { continue; }
@@ -496,6 +509,7 @@
             }
         }
 
+        akLap("4c. 手書きと印");
         // ---- 線の先にある指示文（ページに書き込まれた文字）を探す
         var pageExt = {}, byPage = {}, annByPage = {};
         for (i = 0; i < n; i++) {
@@ -552,6 +566,7 @@
             return peekRow0(wi);
         }
         function peekRow0(wi) {
+            akTick("行の判定 " + wi);
             var w = words[wi], h = w.b.y1 - w.b.y0, row = [wi], changed = true;
             var minX = w.b.x0, maxX = w.b.x1, pl = byPage[w.p], cands = [], pi, ci;
             // 同じ高さにある単語だけを候補にしてから、横につながるものを集める
@@ -658,6 +673,7 @@
             if (!labelOf[root].wordSet) { labelOf[root].wordSet = {}; }
             for (var s1 in skip) { if (!before[s1]) { labelOf[root].wordSet[s1] = true; } }
         }
+        akLap("4d. 指示文さがしの準備");
         // 指示文が注釈（テキストボックス）で書かれているグループでは、線の空いた端は対象を指している
         var hasFT = {};
         for (i = 0; i < n; i++) { if (A[i].type === "FreeText" && akStr(A[i].contents)) { hasFT[find(i)] = true; } }
@@ -665,6 +681,7 @@
         for (i = 0; i < n; i++) { if (ends[i] && free[i].length === 1) { order.push(i); } }
         for (i = 0; i < n; i++) { if (ends[i] && free[i].length === 2) { order.push(i); } }
         for (var oi = 0; oi < order.length; oi++) {
+            akTick("線の先の指示文 " + oi);
             i = order[oi];
             var root = find(i);
             var cand = [];
@@ -707,6 +724,7 @@
             }
         }
 
+        akLap("4e. 線の先の指示文");
         // 手書き（引き出し線がわり）の先にある指示文
         for (i = 0; i < n; i++) {
             if (A[i].type !== "Ink") { continue; }
@@ -721,10 +739,12 @@
             }
             if (bw >= 0) { addLabel(rootI, bw); }
         }
+        akLap("4f. 手書きの先の指示文");
         // 線でつながっていない書き込み（注釈のそばにあって、修正後PDFにない、ぽつんとした行）
         //   同じ行の余白に書かれた短いメモ（直した後の文字など）は、その行の印のグループに加える
         if (afterT) {
             for (var wi4 = 0; wi4 < words.length; wi4++) {
+                akTick("余白の書き込み 単語" + wi4);
                 var w4 = words[wi4];
                 if (skip[wi4] || w4.out) { continue; }
                 var wr = akBoxRect(w4.b), nearJ = -1, nearD = 1e9, al4 = annByPage[w4.p] || [];
@@ -744,7 +764,7 @@
             }
         }
 
-        akLap("4. 引き出し線・指示文の読み取り（注釈 " + n + "）");
+        akLap("4g. 余白の書き込み（注釈 " + n + "）");
         // ---- 本文の文字（指示文を除く）
         var chars = akBuildChars(words, skip);
         // 本文の文字 → 修正後PDFの文字番号（比較は上の1回だけで済ませる）
@@ -1406,7 +1426,7 @@
 
     // 診断モード（段階ごとにかかった時間を表示）
     function AkajiCheck_reflectDiag(doc) {
-        akDiag = true; akDiagT = 0; akDiagLog = []; akDiagSum = 0; akDiagT0 = 0;
+        akDiag = true; akDiagT = 0; akDiagLog = []; akDiagSum = 0; akDiagT0 = 0; akTickLast = 0; akTickMax = 0; akTickWhere = "";
         try { AkajiCheck_reflect(doc); } finally { try { akDiagShow(); } catch (e) {} akDiag = false; }
     }
 
