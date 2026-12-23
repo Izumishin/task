@@ -62,13 +62,14 @@
     }
     function akAlert(msg, icon) { app.alert({ cMsg: msg, cTitle: "赤字チェック", nIcon: icon === undefined ? 3 : icon }); }
 
-    var AK_VER = "12/21-17";
+    var AK_VER = "12/21-18";
 
     // Acrobat から受け取ったデータ（単語・位置）は、ためてから一度に片付けると、とても長く止まる
     // （量の2乗くらいで時間が増える）。ページごとに使い捨てのデータを作って、こまめに片付けさせる
-    function akGcNudge() {
-        var junk = [];
-        for (var i = 0; i < 150000; i++) { junk.push({ a: i }); }
+    var AK_NUDGE = 500000;
+    function akGcNudge(size) {
+        var junk = [], nn = size || AK_NUDGE;
+        for (var i = 0; i < nn; i++) { junk.push({ a: i }); }
         junk = null;
     }
 
@@ -1638,18 +1639,26 @@
         // F：位置を10単語に1つだけ読む → そのあとデータを作る
         run("F1. 位置を10単語に1つだけ読む", function (tick) { return readAll(tick, false, true, 10); });
         run("F2. そのあとデータを作る", alloc);
-        // G：文字と位置を全部読むが、ページごとにこまめに片付けさせる
-        run("G1. 全部読む（ページごとに片付け）", function (tick) {
+        // G〜I：文字と位置を全部読み、こまめに片付けさせる（片付けのさせ方を変えて比べる）
+        function readNudge(tick, size, every) {
             var nw = 0;
             for (var p = 0; p < doc.numPages; p++) {
-                if (p > 0) { akGcNudge(); }
                 var n = doc.getPageNumWords(p);
-                for (var i = 0; i < n; i++) { doc.getPageNthWord(p, i, false); doc.getPageNthWordQuads(p, i); nw++; if ((nw & 63) === 0) { tick(); } }
+                for (var i = 0; i < n; i++) {
+                    doc.getPageNthWord(p, i, false); doc.getPageNthWordQuads(p, i); nw++;
+                    if ((nw & 63) === 0) { tick(); }
+                    if (every && nw % every === 0) { akGcNudge(size); }
+                }
+                if (!every) { akGcNudge(size); }
             }
-            akGcNudge();
             return "回数 " + nw;
-        });
+        }
+        run("G1. 全部読む（ページごと・15万）", function (tick) { return readNudge(tick, 150000, 0); });
         run("G2. そのあとデータを作る", alloc);
+        run("H1. 全部読む（ページごと・50万）", function (tick) { return readNudge(tick, 500000, 0); });
+        run("H2. そのあとデータを作る", alloc);
+        run("I1. 全部読む（300単語ごと・15万）", function (tick) { return readNudge(tick, 150000, 300); });
+        run("I2. そのあとデータを作る", alloc);
         keepObjs = null;
         app.alert({ cTitle: "赤字チェック（止まる原因のテスト）", nIcon: 3, cMsg: "版 " + AK_VER + "\n\n" + res.join("\n") + "\n\nこの画面のスクリーンショットを送ってください。" });
     }
