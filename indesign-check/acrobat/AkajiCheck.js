@@ -522,7 +522,7 @@
     }
     function akAlert(msg, icon) { app.alert({ cMsg: msg, cTitle: "\u8D64\u5B57\u30C1\u30A7\u30C3\u30AF", nIcon: icon === undefined ? 3 : icon }); }
 
-    var AK_VER = "12/21-15";
+    var AK_VER = "12/21-16";
 
     // ---------- PDF\u304B\u3089\u6587\u5B57\u3092\u53D6\u308A\u51FA\u3059 ----------
     function akQuadBox(q) {
@@ -2061,27 +2061,32 @@
             } finally { th.end(); }
             return "";
         });
-        // D\uFF1A\u3053\u306EPDF\u306E\u5358\u8A9E\u3068\u4F4D\u7F6E\u3092\u5168\u90E8\u8AAD\u3080\uFF08\u8AAD\u3093\u3060\u3082\u306E\u306F\u6B8B\u3055\u306A\u3044\uFF09
-        var nw = 0;
-        run("D. \u5358\u8A9E\u3068\u4F4D\u7F6E\u3092\u8AAD\u3080\uFF08\u6B8B\u3055\u306A\u3044\uFF09", function (tick) {
-            for (var p = 0; p < doc.numPages; p++) {
-                var n = doc.getPageNumWords(p);
-                for (var i = 0; i < n; i++) { doc.getPageNthWord(p, i, false); doc.getPageNthWordQuads(p, i); nw++; if ((i & 63) === 0) { tick(); } }
-            }
-            return "\u5358\u8A9E " + nw;
-        });
-        // E\uFF1AD \u306E\u3042\u3068\u306B\u30C7\u30FC\u30BF\u3092\u305F\u304F\u3055\u3093\u4F5C\u308B
-        run("E. \u8AAD\u3093\u3060\u3042\u3068\u306B\u30C7\u30FC\u30BF\u309230\u4E07\u500B\u4F5C\u308B", function (tick) {
+        function alloc(tick) {
             var tmp = [];
             for (var i = 0; i < 300000; i++) { tmp.push({ a: i, b: [i, i + 1] }); if ((i & 1023) === 0) { tick(); } }
             return "";
-        });
-        // F\uFF1A\u3082\u3046\u4E00\u5EA6\u8A08\u7B97\u3060\u3051
-        run("F. \u3082\u3046\u4E00\u5EA6\u8A08\u7B97\u3060\u3051", function (tick) {
-            var x = 0;
-            for (var i = 0; i < 3000000; i++) { x = (x * 31 + i) % 1000003; if ((i & 1023) === 0) { tick(); } }
-            return "";
-        });
+        }
+        function readAll(tick, words, quads, step) {
+            var nw = 0;
+            for (var p = 0; p < doc.numPages; p++) {
+                var n = doc.getPageNumWords(p);
+                for (var i = 0; i < n; i += step) {
+                    if (words) { doc.getPageNthWord(p, i, false); }
+                    if (quads) { doc.getPageNthWordQuads(p, i); }
+                    nw++; if ((nw & 63) === 0) { tick(); }
+                }
+            }
+            return "\u56DE\u6570 " + nw;
+        }
+        // D\uFF1A\u5358\u8A9E\u306E\u6587\u5B57\u3060\u3051\u3092\u8AAD\u3080 \u2192 \u305D\u306E\u3042\u3068\u30C7\u30FC\u30BF\u3092\u4F5C\u308B
+        run("D1. \u6587\u5B57\u3060\u3051\u8AAD\u3080", function (tick) { return readAll(tick, true, false, 1); });
+        run("D2. \u305D\u306E\u3042\u3068\u30C7\u30FC\u30BF\u3092\u4F5C\u308B", alloc);
+        // E\uFF1A\u4F4D\u7F6E\u3060\u3051\u3092\u8AAD\u3080 \u2192 \u305D\u306E\u3042\u3068\u30C7\u30FC\u30BF\u3092\u4F5C\u308B
+        run("E1. \u4F4D\u7F6E\u3060\u3051\u8AAD\u3080", function (tick) { return readAll(tick, false, true, 1); });
+        run("E2. \u305D\u306E\u3042\u3068\u30C7\u30FC\u30BF\u3092\u4F5C\u308B", alloc);
+        // F\uFF1A\u4F4D\u7F6E\u309210\u5358\u8A9E\u306B1\u3064\u3060\u3051\u8AAD\u3080 \u2192 \u305D\u306E\u3042\u3068\u30C7\u30FC\u30BF\u3092\u4F5C\u308B
+        run("F1. \u4F4D\u7F6E\u309210\u5358\u8A9E\u306B1\u3064\u3060\u3051\u8AAD\u3080", function (tick) { return readAll(tick, false, true, 10); });
+        run("F2. \u305D\u306E\u3042\u3068\u30C7\u30FC\u30BF\u3092\u4F5C\u308B", alloc);
         keepObjs = null;
         app.alert({ cTitle: "\u8D64\u5B57\u30C1\u30A7\u30C3\u30AF\uFF08\u6B62\u307E\u308B\u539F\u56E0\u306E\u30C6\u30B9\u30C8\uFF09", nIcon: 3, cMsg: "\u7248 " + AK_VER + "\n\n" + res.join("\n") + "\n\n\u3053\u306E\u753B\u9762\u306E\u30B9\u30AF\u30EA\u30FC\u30F3\u30B7\u30E7\u30C3\u30C8\u3092\u9001\u3063\u3066\u304F\u3060\u3055\u3044\u3002" });
     }

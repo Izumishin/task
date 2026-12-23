@@ -62,7 +62,7 @@
     }
     function akAlert(msg, icon) { app.alert({ cMsg: msg, cTitle: "赤字チェック", nIcon: icon === undefined ? 3 : icon }); }
 
-    var AK_VER = "12/21-15";
+    var AK_VER = "12/21-16";
 
     // ---------- PDFから文字を取り出す ----------
     function akQuadBox(q) {
@@ -1601,27 +1601,32 @@
             } finally { th.end(); }
             return "";
         });
-        // D：このPDFの単語と位置を全部読む（読んだものは残さない）
-        var nw = 0;
-        run("D. 単語と位置を読む（残さない）", function (tick) {
-            for (var p = 0; p < doc.numPages; p++) {
-                var n = doc.getPageNumWords(p);
-                for (var i = 0; i < n; i++) { doc.getPageNthWord(p, i, false); doc.getPageNthWordQuads(p, i); nw++; if ((i & 63) === 0) { tick(); } }
-            }
-            return "単語 " + nw;
-        });
-        // E：D のあとにデータをたくさん作る
-        run("E. 読んだあとにデータを30万個作る", function (tick) {
+        function alloc(tick) {
             var tmp = [];
             for (var i = 0; i < 300000; i++) { tmp.push({ a: i, b: [i, i + 1] }); if ((i & 1023) === 0) { tick(); } }
             return "";
-        });
-        // F：もう一度計算だけ
-        run("F. もう一度計算だけ", function (tick) {
-            var x = 0;
-            for (var i = 0; i < 3000000; i++) { x = (x * 31 + i) % 1000003; if ((i & 1023) === 0) { tick(); } }
-            return "";
-        });
+        }
+        function readAll(tick, words, quads, step) {
+            var nw = 0;
+            for (var p = 0; p < doc.numPages; p++) {
+                var n = doc.getPageNumWords(p);
+                for (var i = 0; i < n; i += step) {
+                    if (words) { doc.getPageNthWord(p, i, false); }
+                    if (quads) { doc.getPageNthWordQuads(p, i); }
+                    nw++; if ((nw & 63) === 0) { tick(); }
+                }
+            }
+            return "回数 " + nw;
+        }
+        // D：単語の文字だけを読む → そのあとデータを作る
+        run("D1. 文字だけ読む", function (tick) { return readAll(tick, true, false, 1); });
+        run("D2. そのあとデータを作る", alloc);
+        // E：位置だけを読む → そのあとデータを作る
+        run("E1. 位置だけ読む", function (tick) { return readAll(tick, false, true, 1); });
+        run("E2. そのあとデータを作る", alloc);
+        // F：位置を10単語に1つだけ読む → そのあとデータを作る
+        run("F1. 位置を10単語に1つだけ読む", function (tick) { return readAll(tick, false, true, 10); });
+        run("F2. そのあとデータを作る", alloc);
         keepObjs = null;
         app.alert({ cTitle: "赤字チェック（止まる原因のテスト）", nIcon: 3, cMsg: "版 " + AK_VER + "\n\n" + res.join("\n") + "\n\nこの画面のスクリーンショットを送ってください。" });
     }
