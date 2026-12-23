@@ -513,7 +513,7 @@
     }
     function akAlert(msg, icon) { app.alert({ cMsg: msg, cTitle: "\u8D64\u5B57\u30C1\u30A7\u30C3\u30AF", nIcon: icon === undefined ? 3 : icon }); }
 
-    var AK_VER = "12/21-10";
+    var AK_VER = "12/21-11";
 
     // ---------- PDF\u304B\u3089\u6587\u5B57\u3092\u53D6\u308A\u51FA\u3059 ----------
     function akQuadBox(q) {
@@ -1587,40 +1587,52 @@
         var stM = 0, stArea = 0, stMax = 0, stAnc = 0;
         akLap("3b. \u6587\u5B57\u3092\u3064\u306A\u3052\u308B");
         // \u7BC4\u56F2 [i0,i1) \u3068 [j0,j1) \u3067\u3001\u4E21\u65B9\u306B1\u56DE\u305A\u3064\u3057\u304B\u51FA\u3066\u3053\u306A\u3044 g \u6587\u5B57\u306E\u4E26\u3073\u3092\u76EE\u5370\u306B\u3057\u3066\u5BFE\u5FDC\u3065\u3051\u308B
+        // \u6587\u5B57\u3092\u6570\uFF08\u6587\u5B57\u30B3\u30FC\u30C9\uFF09\u306E\u914D\u5217\u306B\u3057\u3066\u304A\u304F\uFF08\u9577\u3044\u6587\u5B57\u5217\u304B\u3089\u4F55\u5EA6\u3082\u53D6\u308A\u51FA\u3059\u3068 Acrobat \u3067\u306F\u9045\u3044\u305F\u3081\uFF09
+        var cB = [], cA = [];
+        for (i = 0; i < n; i++) { cB.push(bs.charCodeAt(i)); }
+        for (i = 0; i < m; i++) { cA.push(as.charCodeAt(i)); }
+        akLap("3c-1. \u6587\u5B57\u3092\u6570\u306B\u3059\u308B");
         function anchors(i0, i1, j0, j1, g) {
-            var x, y;
-            // \u6587\u5B57\u306E\u4E26\u3073\u3092\u6570\uFF08\u30CF\u30C3\u30B7\u30E5\uFF09\u306B\u3057\u3066\u4E26\u3079\u66FF\u3048\u3001\u540C\u3058\u4E26\u3073\u3069\u3046\u3057\u3092\u96C6\u3081\u308B
-            // \uFF08\u6587\u5B57\u5217\u3092\u30AD\u30FC\u306B\u3057\u305F\u8868\u306F\u3001Acrobat \u3067\u306F\u3068\u3066\u3082\u9045\u304F\u306A\u308B\u305F\u3081\u4F7F\u308F\u306A\u3044\uFF09
-            var ent = [];
-            function hashAt(str, p0) {
-                var h = 0;
-                for (var t = 0; t < g; t++) { h = (h * 31 + str.charCodeAt(p0 + t)) % 1000003; }
-                return h;
-            }
-            for (x = i0; x + g <= i1; x++) { ent.push([hashAt(bs, x), 0, x]); }
-            for (y = j0; y + g <= j1; y++) { ent.push([hashAt(as, y), 1, y]); }
-            ent.sort(function (p, q) { return (p[0] - q[0]) || (p[1] - q[1]) || (p[2] - q[2]); });
-            var pairs = [], e0 = 0;
-            while (e0 < ent.length) {
-                var e1 = e0 + 1;
-                while (e1 < ent.length && ent[e1][0] === ent[e0][0]) { e1++; }
-                // \u540C\u3058\u30CF\u30C3\u30B7\u30E5\u306E\u4E2D\u3067\u3001\u672C\u5F53\u306B\u540C\u3058\u4E26\u3073\u304B\u3092\u78BA\u304B\u3081\u308B
-                var strs = [], cnt = [];
-                for (var e = e0; e < e1; e++) {
-                    var sv = (ent[e][1] ? as : bs).substr(ent[e][2], g), f = -1;
-                    for (var u = 0; u < strs.length; u++) { if (strs[u] === sv) { f = u; break; } }
-                    if (f < 0) { f = strs.length; strs.push(sv); cnt.push([0, 0, -1, -1]); }
-                    var cc = cnt[f];
-                    cc[ent[e][1]]++; cc[2 + ent[e][1]] = ent[e][2];
+            var x, y, t, NB = 65536, top = (stAnc === 0);
+            // \u4E26\u3073\u3054\u3068\u306E\u30CF\u30C3\u30B7\u30E5\u3068\u3001\u30CF\u30C3\u30B7\u30E5\u306E\u4E0B16\u30D3\u30C3\u30C8\u3067\u5F15\u304F\u300C\u30D0\u30B1\u30C4\u300D\uFF08\u6570\u306E\u914D\u5217\u3060\u3051\u3067\u4F5C\u308B\uFF09
+            function build(codes, s0, s1) {
+                var hs = [], head = [], next = [], q, h;
+                for (q = 0; q < NB; q++) { head.push(-1); }
+                for (q = s0; q + g <= s1; q++) {
+                    h = 0;
+                    for (t = 0; t < g; t++) { h = (h * 31 + codes[q + t]) % 1000003; }
+                    hs.push(h);
+                    var bk = h % NB;
+                    next.push(head[bk]); head[bk] = q - s0;
                 }
-                for (var v = 0; v < cnt.length; v++) {
-                    if (cnt[v][0] === 1 && cnt[v][1] === 1) { pairs.push([cnt[v][2], cnt[v][3]]); }
-                }
-                e0 = e1;
+                return { hs: hs, head: head, next: next, s0: s0 };
             }
-            pairs.sort(function (p, q) { return p[0] - q[0]; });
+            function same(c1, p1, c2, p2) {
+                for (var u = 0; u < g; u++) { if (c1[p1 + u] !== c2[p2 + u]) { return false; } }
+                return true;
+            }
+            // codes \u306E\u4F4D\u7F6E p \u306E\u4E26\u3073\u304C\u3001\u8868 T \u306E\u4E2D\u306B\u3044\u304F\u3064\u3042\u308B\u304B\uFF082\u3064\u76EE\u304C\u898B\u3064\u304B\u3063\u305F\u3089\u6B62\u3081\u308B\uFF09\u30021\u3064\u306A\u3089\u4F4D\u7F6E\u3092\u8FD4\u3059
+            function findOnce(T, codes, p, h, tc) {
+                var found = -1, k = T.head[h % NB];
+                while (k >= 0) {
+                    if (T.hs[k] === h && same(tc, T.s0 + k, codes, p)) {
+                        if (found >= 0) { return -2; }
+                        found = T.s0 + k;
+                    }
+                    k = T.next[k];
+                }
+                return found;
+            }
+            var TB = build(cB, i0, i1), TA = build(cA, j0, j1);
+            if (top) { akLap("3c-2. \u76EE\u5370\u306E\u8868\u3065\u304F\u308A"); }
             var pi = [], pj = [];
-            for (x = 0; x < pairs.length; x++) { pi.push(pairs[x][0]); pj.push(pairs[x][1]); }
+            for (x = i0; x + g <= i1; x++) {
+                var hx = TB.hs[x - i0];
+                if (findOnce(TB, cB, x, hx, cB) !== x) { continue; }   // \u8D64\u5B57PDF\u306E\u4E2D\u30671\u56DE\u3060\u3051\u304B
+                y = findOnce(TA, cB, x, hx, cA);                          // \u4FEE\u6B63\u5F8CPDF\u306E\u4E2D\u3067\u30821\u56DE\u3060\u3051\u304B
+                if (y >= 0) { pi.push(x); pj.push(y); }
+            }
+            if (top) { akLap("3c-3. \u76EE\u5370\u306E\u7D44\u307F\u5408\u308F\u305B\uFF08" + pi.length + "\u7D44\uFF09"); }
             // \u9806\u756A\u304C\u5165\u308C\u66FF\u308F\u3089\u306A\u3044\u6700\u9577\u306E\u4E26\u3073\uFF08\u6700\u9577\u5897\u52A0\u90E8\u5206\u5217\uFF09
             var tails = [], tIdx = [], prev = [], k;
             for (k = 0; k < pj.length; k++) {
@@ -1667,7 +1679,7 @@
             if (level >= GRAMS.length) { return; }   // \u76EE\u5370\u3082\u898B\u3064\u304B\u3089\u306A\u3044\u5927\u304D\u306A\u6240\u306F\u300C\u5909\u308F\u3063\u305F\u300D\u3068\u3059\u308B
             var got = anchors(i0, i1, j0, j1, GRAMS[level]);
             stAnc++;
-            if (level === 0) { akLap("3c. \u76EE\u5370\u3055\u304C\u3057\uFF08\u76EE\u5370\u306E\u6587\u5B57 " + got + "\uFF09"); }
+            if (level === 0) { akLap("3c-4. \u76EE\u5370\u306E\u4E26\u3073\u306E\u78BA\u5B9A\uFF08\u76EE\u5370\u306E\u6587\u5B57 " + got + "\uFF09"); }
             if (!got) { align(i0, i1, j0, j1, level + 1); return; }
             eachGap(i0, i1, j0, j1, function (a0, a1, b0, b1) { align(a0, a1, b0, b1, level + 1); });
         }

@@ -53,7 +53,7 @@
     }
     function akAlert(msg, icon) { app.alert({ cMsg: msg, cTitle: "赤字チェック", nIcon: icon === undefined ? 3 : icon }); }
 
-    var AK_VER = "12/21-10";
+    var AK_VER = "12/21-11";
 
     // ---------- PDFから文字を取り出す ----------
     function akQuadBox(q) {
@@ -1127,40 +1127,52 @@
         var stM = 0, stArea = 0, stMax = 0, stAnc = 0;
         akLap("3b. 文字をつなげる");
         // 範囲 [i0,i1) と [j0,j1) で、両方に1回ずつしか出てこない g 文字の並びを目印にして対応づける
+        // 文字を数（文字コード）の配列にしておく（長い文字列から何度も取り出すと Acrobat では遅いため）
+        var cB = [], cA = [];
+        for (i = 0; i < n; i++) { cB.push(bs.charCodeAt(i)); }
+        for (i = 0; i < m; i++) { cA.push(as.charCodeAt(i)); }
+        akLap("3c-1. 文字を数にする");
         function anchors(i0, i1, j0, j1, g) {
-            var x, y;
-            // 文字の並びを数（ハッシュ）にして並べ替え、同じ並びどうしを集める
-            // （文字列をキーにした表は、Acrobat ではとても遅くなるため使わない）
-            var ent = [];
-            function hashAt(str, p0) {
-                var h = 0;
-                for (var t = 0; t < g; t++) { h = (h * 31 + str.charCodeAt(p0 + t)) % 1000003; }
-                return h;
-            }
-            for (x = i0; x + g <= i1; x++) { ent.push([hashAt(bs, x), 0, x]); }
-            for (y = j0; y + g <= j1; y++) { ent.push([hashAt(as, y), 1, y]); }
-            ent.sort(function (p, q) { return (p[0] - q[0]) || (p[1] - q[1]) || (p[2] - q[2]); });
-            var pairs = [], e0 = 0;
-            while (e0 < ent.length) {
-                var e1 = e0 + 1;
-                while (e1 < ent.length && ent[e1][0] === ent[e0][0]) { e1++; }
-                // 同じハッシュの中で、本当に同じ並びかを確かめる
-                var strs = [], cnt = [];
-                for (var e = e0; e < e1; e++) {
-                    var sv = (ent[e][1] ? as : bs).substr(ent[e][2], g), f = -1;
-                    for (var u = 0; u < strs.length; u++) { if (strs[u] === sv) { f = u; break; } }
-                    if (f < 0) { f = strs.length; strs.push(sv); cnt.push([0, 0, -1, -1]); }
-                    var cc = cnt[f];
-                    cc[ent[e][1]]++; cc[2 + ent[e][1]] = ent[e][2];
+            var x, y, t, NB = 65536, top = (stAnc === 0);
+            // 並びごとのハッシュと、ハッシュの下16ビットで引く「バケツ」（数の配列だけで作る）
+            function build(codes, s0, s1) {
+                var hs = [], head = [], next = [], q, h;
+                for (q = 0; q < NB; q++) { head.push(-1); }
+                for (q = s0; q + g <= s1; q++) {
+                    h = 0;
+                    for (t = 0; t < g; t++) { h = (h * 31 + codes[q + t]) % 1000003; }
+                    hs.push(h);
+                    var bk = h % NB;
+                    next.push(head[bk]); head[bk] = q - s0;
                 }
-                for (var v = 0; v < cnt.length; v++) {
-                    if (cnt[v][0] === 1 && cnt[v][1] === 1) { pairs.push([cnt[v][2], cnt[v][3]]); }
-                }
-                e0 = e1;
+                return { hs: hs, head: head, next: next, s0: s0 };
             }
-            pairs.sort(function (p, q) { return p[0] - q[0]; });
+            function same(c1, p1, c2, p2) {
+                for (var u = 0; u < g; u++) { if (c1[p1 + u] !== c2[p2 + u]) { return false; } }
+                return true;
+            }
+            // codes の位置 p の並びが、表 T の中にいくつあるか（2つ目が見つかったら止める）。1つなら位置を返す
+            function findOnce(T, codes, p, h, tc) {
+                var found = -1, k = T.head[h % NB];
+                while (k >= 0) {
+                    if (T.hs[k] === h && same(tc, T.s0 + k, codes, p)) {
+                        if (found >= 0) { return -2; }
+                        found = T.s0 + k;
+                    }
+                    k = T.next[k];
+                }
+                return found;
+            }
+            var TB = build(cB, i0, i1), TA = build(cA, j0, j1);
+            if (top) { akLap("3c-2. 目印の表づくり"); }
             var pi = [], pj = [];
-            for (x = 0; x < pairs.length; x++) { pi.push(pairs[x][0]); pj.push(pairs[x][1]); }
+            for (x = i0; x + g <= i1; x++) {
+                var hx = TB.hs[x - i0];
+                if (findOnce(TB, cB, x, hx, cB) !== x) { continue; }   // 赤字PDFの中で1回だけか
+                y = findOnce(TA, cB, x, hx, cA);                          // 修正後PDFの中でも1回だけか
+                if (y >= 0) { pi.push(x); pj.push(y); }
+            }
+            if (top) { akLap("3c-3. 目印の組み合わせ（" + pi.length + "組）"); }
             // 順番が入れ替わらない最長の並び（最長増加部分列）
             var tails = [], tIdx = [], prev = [], k;
             for (k = 0; k < pj.length; k++) {
@@ -1207,7 +1219,7 @@
             if (level >= GRAMS.length) { return; }   // 目印も見つからない大きな所は「変わった」とする
             var got = anchors(i0, i1, j0, j1, GRAMS[level]);
             stAnc++;
-            if (level === 0) { akLap("3c. 目印さがし（目印の文字 " + got + "）"); }
+            if (level === 0) { akLap("3c-4. 目印の並びの確定（目印の文字 " + got + "）"); }
             if (!got) { align(i0, i1, j0, j1, level + 1); return; }
             eachGap(i0, i1, j0, j1, function (a0, a1, b0, b1) { align(a0, a1, b0, b1, level + 1); });
         }
