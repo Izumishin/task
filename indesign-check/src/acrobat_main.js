@@ -62,7 +62,7 @@
     }
     function akAlert(msg, icon) { app.alert({ cMsg: msg, cTitle: "赤字チェック", nIcon: icon === undefined ? 3 : icon }); }
 
-    var AK_VER = "12/21-13";
+    var AK_VER = "12/21-14";
 
     // ---------- PDFから文字を取り出す ----------
     function akQuadBox(q) {
@@ -225,10 +225,12 @@
     function akDocChars(doc, withBoxes) { return akBuildChars(akReadWords(doc, withBoxes), null); }
 
     function akJoin(chars, from, to) {
-        var s = "";
+        // 1文字ずつ += でつなぐと、長い文字列では Acrobat の中で深い入れ子になって重くなるため、配列にまとめてから join する
         from = Math.max(0, from); to = Math.min(chars.length - 1, to);
-        for (var i = from; i <= to; i++) { s += chars[i].c; }
-        return s;
+        if (to < from) { return ""; }
+        var parts = [];
+        for (var i = from; i <= to; i++) { parts.push(chars[i].c); }
+        return parts.join("");
     }
 
     // 下版チェック用：単語ごと（数字を除いた文字と、左上の位置）
@@ -428,14 +430,14 @@
             pre = akBuildChars(words, null);
             akLap("3a. 比較の準備（文字にする）");
             pmap = akCharMap(pre, aChars);
-            var tot = {}, kept = {};
-            keep = {};
+            var tot = [], kept = [];
+            keep = [];
             for (var pc = 0; pc < pre.length; pc++) {
                 var wk = pre[pc].w;
                 tot[wk] = (tot[wk] || 0) + 1;
                 if (pmap[pc] >= 0) { kept[wk] = (kept[wk] || 0) + 1; }
             }
-            for (var wk2 in tot) { keep[wk2] = { t: tot[wk2], k: kept[wk2] || 0 }; }
+            for (var wk2 = 0; wk2 < tot.length; wk2++) { if (tot[wk2]) { keep[wk2] = { t: tot[wk2], k: kept[wk2] || 0 }; } }
             akLap("3. 2つのPDFの比較（文字 " + pre.length + " / " + aChars.length + "）");
         }
         var A = [], byName = {}, i, j, k, a;
@@ -548,6 +550,7 @@
         }
         // 本文の段落から離れて、ぽつんと置かれた行か（書き込まれた指示文らしさ）
         function isolated(wi) {
+            akTick("ぽつんとした行か " + wi);
             var w = words[wi], h = w.b.y1 - w.b.y0, pl = byPage[w.p];
             for (var pi = 0; pi < pl.length; pi++) {
                 var x = pl[pi], v = words[x];
@@ -560,7 +563,7 @@
             return true;
         }
         var skip = {}, labelOf = {}, pointersOf = {};
-        var rowCache = {};
+        var rowCache = [];
         function peekRow(wi) {
             if (rowCache[wi]) { return rowCache[wi]; }
             return peekRow0(wi);
@@ -643,6 +646,7 @@
             return row.akIn;
         }
         function inAfterRow(row) {
+            akTick("行が修正後にあるか");
             var t = "", r;
             if (keep) {
                 var kt = 0, kk = 0;
@@ -665,6 +669,7 @@
             return alone || isolated(wi);
         }
         function addLabel(root, wi) {
+            akTick("指示文に加える " + wi);
             var before = {};
             for (var s0 in skip) { before[s0] = true; }
             var txt = takeRow(wi);
@@ -759,6 +764,7 @@
                                short4 && dd4 <= 120 && AK_MARKS[A[j].type];
                     if ((dd4 <= AK_LABEL || band) && dd4 < nearD) { nearD = dd4; nearJ = j; }
                 }
+                akTick("余白の書き込み 判定 " + wi4);
                 if (nearJ < 0 || inAfter(wi4) !== false || insideMark(wi4) || !isolated(wi4)) { continue; }
                 addLabel(find(nearJ), wi4);
             }

@@ -522,7 +522,7 @@
     }
     function akAlert(msg, icon) { app.alert({ cMsg: msg, cTitle: "\u8D64\u5B57\u30C1\u30A7\u30C3\u30AF", nIcon: icon === undefined ? 3 : icon }); }
 
-    var AK_VER = "12/21-13";
+    var AK_VER = "12/21-14";
 
     // ---------- PDF\u304B\u3089\u6587\u5B57\u3092\u53D6\u308A\u51FA\u3059 ----------
     function akQuadBox(q) {
@@ -685,10 +685,12 @@
     function akDocChars(doc, withBoxes) { return akBuildChars(akReadWords(doc, withBoxes), null); }
 
     function akJoin(chars, from, to) {
-        var s = "";
+        // 1\u6587\u5B57\u305A\u3064 += \u3067\u3064\u306A\u3050\u3068\u3001\u9577\u3044\u6587\u5B57\u5217\u3067\u306F Acrobat \u306E\u4E2D\u3067\u6DF1\u3044\u5165\u308C\u5B50\u306B\u306A\u3063\u3066\u91CD\u304F\u306A\u308B\u305F\u3081\u3001\u914D\u5217\u306B\u307E\u3068\u3081\u3066\u304B\u3089 join \u3059\u308B
         from = Math.max(0, from); to = Math.min(chars.length - 1, to);
-        for (var i = from; i <= to; i++) { s += chars[i].c; }
-        return s;
+        if (to < from) { return ""; }
+        var parts = [];
+        for (var i = from; i <= to; i++) { parts.push(chars[i].c); }
+        return parts.join("");
     }
 
     // \u4E0B\u7248\u30C1\u30A7\u30C3\u30AF\u7528\uFF1A\u5358\u8A9E\u3054\u3068\uFF08\u6570\u5B57\u3092\u9664\u3044\u305F\u6587\u5B57\u3068\u3001\u5DE6\u4E0A\u306E\u4F4D\u7F6E\uFF09
@@ -888,14 +890,14 @@
             pre = akBuildChars(words, null);
             akLap("3a. \u6BD4\u8F03\u306E\u6E96\u5099\uFF08\u6587\u5B57\u306B\u3059\u308B\uFF09");
             pmap = akCharMap(pre, aChars);
-            var tot = {}, kept = {};
-            keep = {};
+            var tot = [], kept = [];
+            keep = [];
             for (var pc = 0; pc < pre.length; pc++) {
                 var wk = pre[pc].w;
                 tot[wk] = (tot[wk] || 0) + 1;
                 if (pmap[pc] >= 0) { kept[wk] = (kept[wk] || 0) + 1; }
             }
-            for (var wk2 in tot) { keep[wk2] = { t: tot[wk2], k: kept[wk2] || 0 }; }
+            for (var wk2 = 0; wk2 < tot.length; wk2++) { if (tot[wk2]) { keep[wk2] = { t: tot[wk2], k: kept[wk2] || 0 }; } }
             akLap("3. 2\u3064\u306EPDF\u306E\u6BD4\u8F03\uFF08\u6587\u5B57 " + pre.length + " / " + aChars.length + "\uFF09");
         }
         var A = [], byName = {}, i, j, k, a;
@@ -1008,6 +1010,7 @@
         }
         // \u672C\u6587\u306E\u6BB5\u843D\u304B\u3089\u96E2\u308C\u3066\u3001\u307D\u3064\u3093\u3068\u7F6E\u304B\u308C\u305F\u884C\u304B\uFF08\u66F8\u304D\u8FBC\u307E\u308C\u305F\u6307\u793A\u6587\u3089\u3057\u3055\uFF09
         function isolated(wi) {
+            akTick("\u307D\u3064\u3093\u3068\u3057\u305F\u884C\u304B " + wi);
             var w = words[wi], h = w.b.y1 - w.b.y0, pl = byPage[w.p];
             for (var pi = 0; pi < pl.length; pi++) {
                 var x = pl[pi], v = words[x];
@@ -1020,7 +1023,7 @@
             return true;
         }
         var skip = {}, labelOf = {}, pointersOf = {};
-        var rowCache = {};
+        var rowCache = [];
         function peekRow(wi) {
             if (rowCache[wi]) { return rowCache[wi]; }
             return peekRow0(wi);
@@ -1103,6 +1106,7 @@
             return row.akIn;
         }
         function inAfterRow(row) {
+            akTick("\u884C\u304C\u4FEE\u6B63\u5F8C\u306B\u3042\u308B\u304B");
             var t = "", r;
             if (keep) {
                 var kt = 0, kk = 0;
@@ -1125,6 +1129,7 @@
             return alone || isolated(wi);
         }
         function addLabel(root, wi) {
+            akTick("\u6307\u793A\u6587\u306B\u52A0\u3048\u308B " + wi);
             var before = {};
             for (var s0 in skip) { before[s0] = true; }
             var txt = takeRow(wi);
@@ -1219,6 +1224,7 @@
                                short4 && dd4 <= 120 && AK_MARKS[A[j].type];
                     if ((dd4 <= AK_LABEL || band) && dd4 < nearD) { nearD = dd4; nearJ = j; }
                 }
+                akTick("\u4F59\u767D\u306E\u66F8\u304D\u8FBC\u307F \u5224\u5B9A " + wi4);
                 if (nearJ < 0 || inAfter(wi4) !== false || insideMark(wi4) || !isolated(wi4)) { continue; }
                 addLabel(find(nearJ), wi4);
             }
