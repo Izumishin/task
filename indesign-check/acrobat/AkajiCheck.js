@@ -522,7 +522,7 @@
     }
     function akAlert(msg, icon) { app.alert({ cMsg: msg, cTitle: "\u8D64\u5B57\u30C1\u30A7\u30C3\u30AF", nIcon: icon === undefined ? 3 : icon }); }
 
-    var AK_VER = "12/21-14";
+    var AK_VER = "12/21-15";
 
     // ---------- PDF\u304B\u3089\u6587\u5B57\u3092\u53D6\u308A\u51FA\u3059 ----------
     function akQuadBox(q) {
@@ -2024,6 +2024,68 @@
         akSaveAndOpen("akaji_words_" + akStamp() + ".txt", lines.join("\r\n"), false);
     }
 
+    // ---------- \u8ABF\u67FB\u7528\uFF1AAcrobat \u304C\u9577\u304F\u6B62\u307E\u308B\u539F\u56E0\u3092\u8ABF\u3079\u308B\u30C6\u30B9\u30C8 ----------
+    function AkajiCheck_stallTest(doc) {
+        if (!doc) { akAlert("PDF\uFF08\u6731\u66F8\u304DPDF\uFF09\u3092\u958B\u3044\u3066\u304B\u3089\u5B9F\u884C\u3057\u3066\u304F\u3060\u3055\u3044\u3002"); return; }
+        var res = [];
+        function run(name, fn) {
+            var t0 = new Date().getTime(), last = t0, maxGap = 0;
+            function tick() {
+                var now = new Date().getTime();
+                if (now - last > maxGap) { maxGap = now - last; }
+                last = now;
+            }
+            var info = fn(tick);
+            tick();
+            res.push(name + "\uFF1A" + ((new Date().getTime() - t0) / 1000).toFixed(1) + "\u79D2\uFF08\u3044\u3061\u3070\u3093\u9577\u3044\u505C\u6B62 " + (maxGap / 1000).toFixed(1) + "\u79D2\uFF09" + (info ? " " + info : ""));
+            try { console.println("[\u6B62\u307E\u308B\u539F\u56E0\u306E\u30C6\u30B9\u30C8] " + res[res.length - 1]); } catch (e) {}
+        }
+        var keepObjs = [];
+        // A\uFF1A\u8A08\u7B97\u3060\u3051\uFF08\u30C7\u30FC\u30BF\u3092\u4F5C\u3089\u306A\u3044\uFF09
+        run("A. \u8A08\u7B97\u3060\u3051", function (tick) {
+            var x = 0;
+            for (var i = 0; i < 3000000; i++) { x = (x * 31 + i) % 1000003; if ((i & 1023) === 0) { tick(); } }
+            return "";
+        });
+        // B\uFF1A\u5C0F\u3055\u306A\u30C7\u30FC\u30BF\u3092\u305F\u304F\u3055\u3093\u4F5C\u308B\uFF0830\u4E07\u500B\uFF09
+        run("B. \u30C7\u30FC\u30BF\u309230\u4E07\u500B\u4F5C\u308B", function (tick) {
+            for (var i = 0; i < 300000; i++) { keepObjs.push({ a: i, b: [i, i + 1] }); if ((i & 1023) === 0) { tick(); } }
+            return "";
+        });
+        // C\uFF1A\u9032\u307F\u5177\u5408\u306E\u30D0\u30FC\u3092\u51FA\u3057\u305F\u307E\u307E\u8A08\u7B97
+        run("C. \u9032\u307F\u5177\u5408\u306E\u30D0\u30FC\u3092\u51FA\u3057\u3066\u8A08\u7B97", function (tick) {
+            var th = app.thermometer, x = 0;
+            th.duration = 0; th.begin(); th.text = "\u30C6\u30B9\u30C8\u4E2D\u2026";
+            try {
+                for (var i = 0; i < 3000000; i++) { x = (x * 31 + i) % 1000003; if ((i & 1023) === 0) { tick(); } }
+            } finally { th.end(); }
+            return "";
+        });
+        // D\uFF1A\u3053\u306EPDF\u306E\u5358\u8A9E\u3068\u4F4D\u7F6E\u3092\u5168\u90E8\u8AAD\u3080\uFF08\u8AAD\u3093\u3060\u3082\u306E\u306F\u6B8B\u3055\u306A\u3044\uFF09
+        var nw = 0;
+        run("D. \u5358\u8A9E\u3068\u4F4D\u7F6E\u3092\u8AAD\u3080\uFF08\u6B8B\u3055\u306A\u3044\uFF09", function (tick) {
+            for (var p = 0; p < doc.numPages; p++) {
+                var n = doc.getPageNumWords(p);
+                for (var i = 0; i < n; i++) { doc.getPageNthWord(p, i, false); doc.getPageNthWordQuads(p, i); nw++; if ((i & 63) === 0) { tick(); } }
+            }
+            return "\u5358\u8A9E " + nw;
+        });
+        // E\uFF1AD \u306E\u3042\u3068\u306B\u30C7\u30FC\u30BF\u3092\u305F\u304F\u3055\u3093\u4F5C\u308B
+        run("E. \u8AAD\u3093\u3060\u3042\u3068\u306B\u30C7\u30FC\u30BF\u309230\u4E07\u500B\u4F5C\u308B", function (tick) {
+            var tmp = [];
+            for (var i = 0; i < 300000; i++) { tmp.push({ a: i, b: [i, i + 1] }); if ((i & 1023) === 0) { tick(); } }
+            return "";
+        });
+        // F\uFF1A\u3082\u3046\u4E00\u5EA6\u8A08\u7B97\u3060\u3051
+        run("F. \u3082\u3046\u4E00\u5EA6\u8A08\u7B97\u3060\u3051", function (tick) {
+            var x = 0;
+            for (var i = 0; i < 3000000; i++) { x = (x * 31 + i) % 1000003; if ((i & 1023) === 0) { tick(); } }
+            return "";
+        });
+        keepObjs = null;
+        app.alert({ cTitle: "\u8D64\u5B57\u30C1\u30A7\u30C3\u30AF\uFF08\u6B62\u307E\u308B\u539F\u56E0\u306E\u30C6\u30B9\u30C8\uFF09", nIcon: 3, cMsg: "\u7248 " + AK_VER + "\n\n" + res.join("\n") + "\n\n\u3053\u306E\u753B\u9762\u306E\u30B9\u30AF\u30EA\u30FC\u30F3\u30B7\u30E7\u30C3\u30C8\u3092\u9001\u3063\u3066\u304F\u3060\u3055\u3044\u3002" });
+    }
+
     // ---------- \u30E1\u30CB\u30E5\u30FC\u3068\u30DC\u30BF\u30F3 ----------
     var akMenuError = "";
     try {
@@ -2032,6 +2094,8 @@
             cExec: "AkajiCheck_reflect(event.target);", cEnable: "event.rc = (event.target != null);" });
         app.addMenuItem({ cName: "AkajiCheckReflectDiag", cUser: "\u8D64\u5B57\u306E\u53CD\u6620\u30C1\u30A7\u30C3\u30AF\uFF08\u8A3A\u65AD\u30E2\u30FC\u30C9\uFF1A\u6642\u9593\u3092\u8868\u793A\uFF09", cParent: "AkajiCheckMenu",
             cExec: "AkajiCheck_reflectDiag(event.target);", cEnable: "event.rc = (event.target != null);" });
+        app.addMenuItem({ cName: "AkajiCheckStall", cUser: "\u8ABF\u67FB\u7528\uFF1A\u6B62\u307E\u308B\u539F\u56E0\u306E\u30C6\u30B9\u30C8", cParent: "AkajiCheckMenu",
+            cExec: "AkajiCheck_stallTest(event.target);", cEnable: "event.rc = (event.target != null);" });
         app.addMenuItem({ cName: "AkajiCheckDump", cUser: "\u8ABF\u67FB\u7528\uFF1A\u5358\u8A9E\u3068\u6CE8\u91C8\u3092\u66F8\u304D\u51FA\u3059", cParent: "AkajiCheckMenu",
             cExec: "AkajiCheck_dumpWords(event.target);", cEnable: "event.rc = (event.target != null);" });
         app.addMenuItem({ cName: "AkajiCheckKahan", cUser: "\u4E0B\u7248\u524D\u30C1\u30A7\u30C3\u30AF\uFF08\u8CAC\u4E86PDF\u3092\u958B\u3044\u3066\u5B9F\u884C\uFF09", cParent: "AkajiCheckMenu",

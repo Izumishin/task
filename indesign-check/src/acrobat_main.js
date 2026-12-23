@@ -62,7 +62,7 @@
     }
     function akAlert(msg, icon) { app.alert({ cMsg: msg, cTitle: "赤字チェック", nIcon: icon === undefined ? 3 : icon }); }
 
-    var AK_VER = "12/21-14";
+    var AK_VER = "12/21-15";
 
     // ---------- PDFから文字を取り出す ----------
     function akQuadBox(q) {
@@ -1564,6 +1564,68 @@
         akSaveAndOpen("akaji_words_" + akStamp() + ".txt", lines.join("\r\n"), false);
     }
 
+    // ---------- 調査用：Acrobat が長く止まる原因を調べるテスト ----------
+    function AkajiCheck_stallTest(doc) {
+        if (!doc) { akAlert("PDF（朱書きPDF）を開いてから実行してください。"); return; }
+        var res = [];
+        function run(name, fn) {
+            var t0 = new Date().getTime(), last = t0, maxGap = 0;
+            function tick() {
+                var now = new Date().getTime();
+                if (now - last > maxGap) { maxGap = now - last; }
+                last = now;
+            }
+            var info = fn(tick);
+            tick();
+            res.push(name + "：" + ((new Date().getTime() - t0) / 1000).toFixed(1) + "秒（いちばん長い停止 " + (maxGap / 1000).toFixed(1) + "秒）" + (info ? " " + info : ""));
+            try { console.println("[止まる原因のテスト] " + res[res.length - 1]); } catch (e) {}
+        }
+        var keepObjs = [];
+        // A：計算だけ（データを作らない）
+        run("A. 計算だけ", function (tick) {
+            var x = 0;
+            for (var i = 0; i < 3000000; i++) { x = (x * 31 + i) % 1000003; if ((i & 1023) === 0) { tick(); } }
+            return "";
+        });
+        // B：小さなデータをたくさん作る（30万個）
+        run("B. データを30万個作る", function (tick) {
+            for (var i = 0; i < 300000; i++) { keepObjs.push({ a: i, b: [i, i + 1] }); if ((i & 1023) === 0) { tick(); } }
+            return "";
+        });
+        // C：進み具合のバーを出したまま計算
+        run("C. 進み具合のバーを出して計算", function (tick) {
+            var th = app.thermometer, x = 0;
+            th.duration = 0; th.begin(); th.text = "テスト中…";
+            try {
+                for (var i = 0; i < 3000000; i++) { x = (x * 31 + i) % 1000003; if ((i & 1023) === 0) { tick(); } }
+            } finally { th.end(); }
+            return "";
+        });
+        // D：このPDFの単語と位置を全部読む（読んだものは残さない）
+        var nw = 0;
+        run("D. 単語と位置を読む（残さない）", function (tick) {
+            for (var p = 0; p < doc.numPages; p++) {
+                var n = doc.getPageNumWords(p);
+                for (var i = 0; i < n; i++) { doc.getPageNthWord(p, i, false); doc.getPageNthWordQuads(p, i); nw++; if ((i & 63) === 0) { tick(); } }
+            }
+            return "単語 " + nw;
+        });
+        // E：D のあとにデータをたくさん作る
+        run("E. 読んだあとにデータを30万個作る", function (tick) {
+            var tmp = [];
+            for (var i = 0; i < 300000; i++) { tmp.push({ a: i, b: [i, i + 1] }); if ((i & 1023) === 0) { tick(); } }
+            return "";
+        });
+        // F：もう一度計算だけ
+        run("F. もう一度計算だけ", function (tick) {
+            var x = 0;
+            for (var i = 0; i < 3000000; i++) { x = (x * 31 + i) % 1000003; if ((i & 1023) === 0) { tick(); } }
+            return "";
+        });
+        keepObjs = null;
+        app.alert({ cTitle: "赤字チェック（止まる原因のテスト）", nIcon: 3, cMsg: "版 " + AK_VER + "\n\n" + res.join("\n") + "\n\nこの画面のスクリーンショットを送ってください。" });
+    }
+
     // ---------- メニューとボタン ----------
     var akMenuError = "";
     try {
@@ -1572,6 +1634,8 @@
             cExec: "AkajiCheck_reflect(event.target);", cEnable: "event.rc = (event.target != null);" });
         app.addMenuItem({ cName: "AkajiCheckReflectDiag", cUser: "赤字の反映チェック（診断モード：時間を表示）", cParent: "AkajiCheckMenu",
             cExec: "AkajiCheck_reflectDiag(event.target);", cEnable: "event.rc = (event.target != null);" });
+        app.addMenuItem({ cName: "AkajiCheckStall", cUser: "調査用：止まる原因のテスト", cParent: "AkajiCheckMenu",
+            cExec: "AkajiCheck_stallTest(event.target);", cEnable: "event.rc = (event.target != null);" });
         app.addMenuItem({ cName: "AkajiCheckDump", cUser: "調査用：単語と注釈を書き出す", cParent: "AkajiCheckMenu",
             cExec: "AkajiCheck_dumpWords(event.target);", cEnable: "event.rc = (event.target != null);" });
         app.addMenuItem({ cName: "AkajiCheckKahan", cUser: "下版前チェック（責了PDFを開いて実行）", cParent: "AkajiCheckMenu",
