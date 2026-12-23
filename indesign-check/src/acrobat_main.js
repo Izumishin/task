@@ -62,7 +62,7 @@
     }
     function akAlert(msg, icon) { app.alert({ cMsg: msg, cTitle: "赤字チェック", nIcon: icon === undefined ? 3 : icon }); }
 
-    var AK_VER = "12/21-12";
+    var AK_VER = "12/21-13";
 
     // ---------- PDFから文字を取り出す ----------
     function akQuadBox(q) {
@@ -1339,6 +1339,9 @@
             var afterName = after.documentFileName, afterPages = after.numPages;
             var t0 = new Date().getTime();
             var aWords = akReadWords(after, true);
+            // 読み終えたらすぐ閉じる（開いたままだと、Acrobat が裏でその文書の処理をして長く止まることがあるため）
+            akCloseDoc(after);
+            after = null;
             akLap("1. 修正後PDFの読み込み（単語 " + aWords.length + "）");
             var aChars = akBuildChars(aWords, null);
             var T = akJoin(aChars, 0, aChars.length - 1);
@@ -1379,8 +1382,6 @@
                 marks.push({ box: x.box, red: false, subject: "指示にない変更",
                     text: "指示にない変更" + (x.D ? "\n消えた：" + akClip(x.D, 40) : "") + (x.I ? "\n増えた：" + akClip(x.I, 40) : "") });
             }
-            akCloseDoc(after);
-            akLap("9. 見えない修正後PDFを閉じる");
             var shown = akOpenVisible(), made = 0;
             if (shown) { made = akMark(shown, marks); after = shown; }
             akIdle();

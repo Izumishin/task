@@ -522,7 +522,7 @@
     }
     function akAlert(msg, icon) { app.alert({ cMsg: msg, cTitle: "\u8D64\u5B57\u30C1\u30A7\u30C3\u30AF", nIcon: icon === undefined ? 3 : icon }); }
 
-    var AK_VER = "12/21-12";
+    var AK_VER = "12/21-13";
 
     // ---------- PDF\u304B\u3089\u6587\u5B57\u3092\u53D6\u308A\u51FA\u3059 ----------
     function akQuadBox(q) {
@@ -1799,6 +1799,9 @@
             var afterName = after.documentFileName, afterPages = after.numPages;
             var t0 = new Date().getTime();
             var aWords = akReadWords(after, true);
+            // \u8AAD\u307F\u7D42\u3048\u305F\u3089\u3059\u3050\u9589\u3058\u308B\uFF08\u958B\u3044\u305F\u307E\u307E\u3060\u3068\u3001Acrobat \u304C\u88CF\u3067\u305D\u306E\u6587\u66F8\u306E\u51E6\u7406\u3092\u3057\u3066\u9577\u304F\u6B62\u307E\u308B\u3053\u3068\u304C\u3042\u308B\u305F\u3081\uFF09
+            akCloseDoc(after);
+            after = null;
             akLap("1. \u4FEE\u6B63\u5F8CPDF\u306E\u8AAD\u307F\u8FBC\u307F\uFF08\u5358\u8A9E " + aWords.length + "\uFF09");
             var aChars = akBuildChars(aWords, null);
             var T = akJoin(aChars, 0, aChars.length - 1);
@@ -1839,8 +1842,6 @@
                 marks.push({ box: x.box, red: false, subject: "\u6307\u793A\u306B\u306A\u3044\u5909\u66F4",
                     text: "\u6307\u793A\u306B\u306A\u3044\u5909\u66F4" + (x.D ? "\n\u6D88\u3048\u305F\uFF1A" + akClip(x.D, 40) : "") + (x.I ? "\n\u5897\u3048\u305F\uFF1A" + akClip(x.I, 40) : "") });
             }
-            akCloseDoc(after);
-            akLap("9. \u898B\u3048\u306A\u3044\u4FEE\u6B63\u5F8CPDF\u3092\u9589\u3058\u308B");
             var shown = akOpenVisible(), made = 0;
             if (shown) { made = akMark(shown, marks); after = shown; }
             akIdle();
