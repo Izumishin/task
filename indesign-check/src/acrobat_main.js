@@ -62,7 +62,15 @@
     }
     function akAlert(msg, icon) { app.alert({ cMsg: msg, cTitle: "赤字チェック", nIcon: icon === undefined ? 3 : icon }); }
 
-    var AK_VER = "12/21-16";
+    var AK_VER = "12/21-17";
+
+    // Acrobat から受け取ったデータ（単語・位置）は、ためてから一度に片付けると、とても長く止まる
+    // （量の2乗くらいで時間が増える）。ページごとに使い捨てのデータを作って、こまめに片付けさせる
+    function akGcNudge() {
+        var junk = [];
+        for (var i = 0; i < 150000; i++) { junk.push({ a: i }); }
+        junk = null;
+    }
 
     // ---------- PDFから文字を取り出す ----------
     function akQuadBox(q) {
@@ -107,6 +115,7 @@
         thermo.begin();
         try {
             for (var p = 0; p < n; p++) {
+                if (p > 0) { akGcNudge(); akTick("ページの区切り " + p); }
                 thermo.value = p;
                 thermo.text = doc.documentFileName + "：" + (p + 1) + " / " + n + " ページを読み込み中";
                 var nw = doc.getPageNumWords(p);
@@ -142,6 +151,7 @@
         } finally {
             thermo.end();
         }
+        akGcNudge();
         return words;
     }
 
@@ -237,6 +247,7 @@
     function akDocWords(doc) {
         var words = [];
         for (var p = 0; p < doc.numPages; p++) {
+            if (p > 0) { akGcNudge(); }
             var nw = doc.getPageNumWords(p);
             var trim = akTrimBox(doc, p);
             for (var i = 0; i < nw; i++) {
@@ -1627,6 +1638,18 @@
         // F：位置を10単語に1つだけ読む → そのあとデータを作る
         run("F1. 位置を10単語に1つだけ読む", function (tick) { return readAll(tick, false, true, 10); });
         run("F2. そのあとデータを作る", alloc);
+        // G：文字と位置を全部読むが、ページごとにこまめに片付けさせる
+        run("G1. 全部読む（ページごとに片付け）", function (tick) {
+            var nw = 0;
+            for (var p = 0; p < doc.numPages; p++) {
+                if (p > 0) { akGcNudge(); }
+                var n = doc.getPageNumWords(p);
+                for (var i = 0; i < n; i++) { doc.getPageNthWord(p, i, false); doc.getPageNthWordQuads(p, i); nw++; if ((nw & 63) === 0) { tick(); } }
+            }
+            akGcNudge();
+            return "回数 " + nw;
+        });
+        run("G2. そのあとデータを作る", alloc);
         keepObjs = null;
         app.alert({ cTitle: "赤字チェック（止まる原因のテスト）", nIcon: 3, cMsg: "版 " + AK_VER + "\n\n" + res.join("\n") + "\n\nこの画面のスクリーンショットを送ってください。" });
     }
